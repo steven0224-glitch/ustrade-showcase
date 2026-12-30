@@ -212,6 +212,36 @@ def test_canslim_pool_default():
     check("momentum pool 8 유지(미변경)", run_live._normalize_cfg(RunConfig(strategy="momentum")).pool == 8)
 
 
+def test_rdcf_tilt():
+    print("[RDCF] canslim_rdcf 역DCF 틸트 — 시총·FCF(yfinance 스텁)로 실제 감점·순위 변경")
+    import live_select_canslim_rdcf as lsr
+
+    class _TK:   # yf.Ticker 스텁: 열 순서를 섞어 둠 — 최근 4분기만 합산해야 한다(가장 오래된 999 제외)
+        def __init__(self, mc, fcf_q):
+            cols = pd.to_datetime(["2025-06-30", "2026-03-31", "2025-09-30", "2026-06-30", "2025-12-31"])
+            self.fast_info = {"marketCap": mc}
+            self.quarterly_cashflow = pd.DataFrame([[999.0] + fcf_q], index=["Free Cash Flow"], columns=cols)
+
+    tks = {"PASS_A": _TK(1e12, [1e8] * 4),     # FCF TTM 4e8 vs 시총 1e12 → 내재성장 상한, 감점 최대
+           "PASS_B": _TK(1e10, [3e8] * 4)}     # FCF 수익률 12% → 저평가, 무감점
+    orig = (lsr._ticker, lsr.canslim_tag, lsr.is_analyst_buy, lsr.piotroski)
+    try:
+        lsr._ticker = lambda t: tks[t]
+        lsr.canslim_tag = lambda t: (True, {"eps_g": 0.3, "rev_g": 0.05})
+        lsr.is_analyst_buy = lambda t: False
+        lsr.piotroski = lambda t: {"score": 7, "tested": 8, "reliable": True, "neg_equity": False}
+        check("FCF TTM = 최근 4분기 합(열 순서 무관)", lsr._mcap_fcf_ttm("PASS_A") == (1e12, 4e8),
+              lsr._mcap_fcf_ttm("PASS_A"))
+        _, info = lsr.select(_panel({"PASS_A": PASS_A, "PASS_B": PASS_B}), top_n=2, pool=5)
+        check("비싼 종목 감점(val_penalty>0)", info["val_penalty"].get("PASS_A", 0) > 0, info["val_penalty"])
+        check("저평가 종목 무감점", "PASS_B" not in info["val_penalty"], info["val_penalty"])
+        check("adj_scores ≠ scores(틸트가 점수를 바꿈)", info["adj_scores"] != info["scores"], info["adj_scores"])
+        check("감점으로 모멘텀 1위(PASS_A)가 2위로", info["final"] == ["PASS_B", "PASS_A"], info["final"])
+        check("val_degraded 0(전 종목 밸류 조회 성공)", info["val_degraded"] == 0, info["val_degraded"])
+    finally:
+        lsr._ticker, lsr.canslim_tag, lsr.is_analyst_buy, lsr.piotroski = orig
+
+
 def main():
     print("=" * 70)
     print(" canslim 전략(텔레그램 시그널 코어 이식) 검증 — 네트워크 없음")
@@ -227,7 +257,8 @@ def main():
         test_value_trap_gate(); print()
         test_screen_degraded(); print()
         test_a_engine_isolation(); print()
-        test_canslim_pool_default()
+        test_canslim_pool_default(); print()
+        test_rdcf_tilt()
     finally:
         lsc.canslim_tag, lsc.is_analyst_buy, lsc.piotroski = _ORIG   # 패치 복원
     print("\n" + "=" * 70)

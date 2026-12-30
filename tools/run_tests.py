@@ -42,7 +42,18 @@ SUITES = [
     "tests_intraday",   # 장중 액티브 트레이딩(호가전용클라·바합성·룰·가드·배선·대시보드)
     "tests_selection_review",  # 페르소나 비교 selection_review(관찰 리포트)
     "tests_canslim",    # canslim 시그널 (A엔진 의존)
+    "tests_paper_integrity",
+    "tests_paper_observation",
+    "tests_initial_balance",
+    "tests_paper_workflow",
+    "tests_performance_integrity",
+    "tests_comparison_readiness",
+    "tests_dashboard_operations",
+    "tests_persona_roster",
+    "tests_valuation_diagnostic",
     "tests_dividends",  # 배당 입금(§B 총수익 회계) — 기본 paper 북 fail-open/멱등
+    "tests_audit_repairs",
+    "tests_opus",       # Claude Opus 판단형 페르소나(패킷·출력 위생·예산캡·실패시 보유유지) — 네트워크 0
 ]
 
 # CI(GitHub Actions Linux)엔 A엔진(C:\텔레그램_시그널_알리미)이 없어 canslim import 불가
@@ -54,9 +65,14 @@ if os.environ.get("USTRADE_CI"):
 def main():
     failed = []
     for name in SUITES:
-        mod = importlib.import_module(name)
-        if mod.main() != 0:
-            failed.append(name)
+        try:
+            mod = importlib.import_module(name)
+            if mod.main() != 0:
+                failed.append(name)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            failed.append(name)  # continue coverage, never convert failures to success
     print("=" * 60)
     if failed:
         print("FAIL:", ", ".join(failed))

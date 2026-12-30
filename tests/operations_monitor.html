@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Operations monitor browser check</title>
+<!-- Serve repository with python -m http.server 8975 -->
+<link rel="stylesheet" href="../dashboard/paper-integrity.css">
+<pre id="result" style="white-space:pre-wrap">RUNNING</pre><main data-page="persona"></main>
+<script>
+let offline=false;
+const dashboard={paper:{personas:[{name:'oneil',label:'오닐 CANSLIM',experiment_id:'v3',health:{status:'unknown'}}],comparison:{readiness:[{name:'oneil',eligible:false,fees_complete:null,checks:[{label:'거래일 결측 없음',ok:false,detail:'2026-09-02'}]}]}}};
+const operations={as_of:'2026-09-09T06:00:00Z',dashboard:{status:'responding',startup_commit:'111111111111',disk_commit:'222222222222',origin_commit:'333333333333',restart_required:true},deployment:{status:'deferred',last_check_at:'2026-09-09 15:00:00',last_check_timezone:'host_local_unknown'},events:[{timestamp:'2026-09-09T06:00:00Z',source:'run',status:'error',persona:'oneil',message:'실행 오류 <img src=x onerror=alert(1)>'}],sources:[{source:'health',status:'missing'}]};
+window.fetch=async url=>{if(offline&&url==='/api/operations')throw Error('offline');return {ok:true,json:async()=>url==='/api/operations'?operations:dashboard};};
+</script>
+<script src="../dashboard/paper-integrity.js"></script>
+<script>
+(async()=>{
+  const check=(value,message)=>{if(!value)throw Error(message);};
+  const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
+  try{
+    await tick();
+    const panel=document.querySelector('#paper-integrity');
+    check(panel.querySelector('.pi-ops-summary').textContent==='서버 재시작 필요','startup and disk differ');
+    check(panel.querySelector('.pi-ops-body').textContent.includes('시간대 미기록'),'naive time labelled');
+    check(panel.querySelector('.pi-events').textContent.includes('실행 오류 <img'),'event text retained');
+    check(!panel.querySelector('img'),'events escaped');
+    check(panel.querySelector('.pi-readiness').textContent.includes('2026-09-02'),'missing session explained');
+    check(panel.querySelector('.pi-readiness').textContent.includes('미확인'),'missing fees not complete');
+    offline=true;panel.querySelector('.pi-refresh').click();await tick();
+    check(panel.querySelector('.pi-ops-summary').textContent.includes('조회 실패'),'operations failure visible');
+    check(panel.querySelectorAll('.pi-persona').length===1,'operations failure does not discard dashboard');
+    check(panel.querySelector('.pi-events').textContent.includes('실행 오류'),'last events retained');
+    panel.querySelectorAll('.pi-operations,.pi-timeline,.pi-comparison,.pi-readiness details').forEach(el=>el.open=true);
+    document.querySelector('#result').textContent='PASS: deployment, timestamp, event escaping, readiness, independent API failure';
+  }catch(error){document.querySelector('#result').textContent='FAIL: '+error.message;throw error;}
+})();
+</script>

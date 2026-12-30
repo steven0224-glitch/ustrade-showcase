@@ -1,0 +1,24 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Persona roster check</title><link rel="stylesheet" href="../dashboard/paper-integrity.css">
+<pre id="result">RUNNING</pre><main data-page="persona"></main>
+<script>
+const names=['buffett','buffett_v2','wood','oneil','canslim_rdcf','livermore','chartist','livermore_swing','livermore_ctl','chartist_ctl','oneil_daily'];
+const data={paper:{roster:names.map(name=>({name,label:name,reason:'새 실험 평가 관측 대기'})),personas:names.slice(5,10).map(name=>({name,experiment_id:'legacy',stats:{mdd:-1}}))}};
+window.fetch=async()=>({ok:true,json:async()=>data});
+</script><script src="../dashboard/paper-integrity.js"></script>
+<script>
+setTimeout(()=>{
+ const panel=document.querySelector('#paper-integrity');
+ const check=(v,m)=>{if(!v)throw Error(m);};
+ try{
+  check(panel.querySelectorAll('.pi-persona').length===11,'all eleven registered personas visible');
+  check(panel.querySelector('.pi-total[data-filter=all] strong').textContent==='11개','total uses roster');
+  panel.querySelector('.pi-segments [data-filter=unknown]').click();
+  const waiting=panel.querySelectorAll('.pi-persona:not([hidden])');
+  check(waiting.length===6,'six missing valuations remain waiting');
+  check([...waiting].every(r=>r.querySelector('.pi-mdd b').textContent==='—'),'missing MDD is not zero');
+  panel.querySelector('.pi-segments [data-filter=all]').click();
+  document.querySelector('#result').textContent='PASS: 11 registered, 5 valued, 6 waiting, no invented performance';
+ }catch(error){document.querySelector('#result').textContent='FAIL: '+error.message;throw error;}
+},0);
+</script>

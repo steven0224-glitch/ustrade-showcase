@@ -12,3 +12,5 @@ beautifulsoup4==4.14.3
 multitasking==0.0.13
 peewee==4.0.6
 curl_cffi==0.15.0
+anthropic==1.17.0   # opus 페르소나(live_select_opus) — Claude API SDK, 호출 시 지연 import
+matplotlib==3.10.9  # opus 페르소나 차트 PNG(llm/charts.py) — Agg 헤드리스, requirements.txt 와 동일 핀

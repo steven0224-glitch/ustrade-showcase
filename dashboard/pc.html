@@ -26,7 +26,7 @@
   --up-soft:#fdeaea; --down-soft:#e9f0fb; --blue-soft:#e8eef9; --violet-soft:#efe9f7;
   --switch-off:#cccccc;
   --f34:34px; --f23:23px; --f20:20px; --f18:18px; --f16:16px;
-  --f15:15px; --f14:14px; --f13:13px; --f12:12px; --f11:11px; --f10:10px;
+  --f15:15px; --f14:14px; --f13:13px; --f12:12px; --f11:12px; --f10:12px;   /* 2026-11-19 본문·캡션 최소 12px(WCAG 가독) — 토큰명은 호출부 호환 위해 유지 */
   --r-card:20px; --r-box:14px; --r-el:10px; --r-mini:6px;
 
   --font-display:"Segoe UI Variable Display",-apple-system,"SF Pro Display","Segoe UI","Pretendard","Malgun Gothic",system-ui,sans-serif;
@@ -68,7 +68,6 @@
     --el-card:0 1px 2px rgba(0,0,0,.4),0 4px 14px rgba(0,0,0,.3);
     --el-pop:0 6px 18px rgba(0,0,0,.5); --el-modal:0 24px 64px rgba(0,0,0,.6);
   }
-  .btn.primary,.btn.danger{color:#0d1117}   /* 다크모드 --blue/--red 가 밝아져 흰 라벨 대비 미달 — 잉크 반전 */
 }
 /* ============ 2. 리셋/베이스 ============ */
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -107,7 +106,7 @@ svg{display:block}
   background:var(--mat-top);backdrop-filter:blur(24px) saturate(180%);-webkit-backdrop-filter:blur(24px) saturate(180%);
   transition:box-shadow .2s ease}
 .topbar.scrolled{box-shadow:0 1px 0 var(--line)}
-.topbar h1{font:700 17px/1.2 var(--font-display);letter-spacing:-.3px;margin:0;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.topbar h1{font:700 20px/1.2 var(--font-display);letter-spacing:-.3px;margin:0;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .topbar-right{display:flex;align-items:center;gap:14px;flex:0 0 auto}
 
 .content{max-width:1600px;padding:20px 28px 56px}
@@ -126,7 +125,7 @@ svg{display:block}
 .card-title{font:700 var(--f15)/1.3 var(--font-text);letter-spacing:-.2px;margin:0 0 10px}   /* 12→10px: 카드 패딩 축소(§1)에 맞춘 타이틀-본문 간격 미세조정 */
 .t-body{font:400 var(--f13)/1.45 var(--font-text)}
 .t-cap{font:400 var(--f11)/1.4 var(--font-small);color:var(--ink-3);letter-spacing:.01em}
-.t-label{font:700 var(--f10)/1 var(--font-small);letter-spacing:2.2px;text-transform:uppercase}
+.t-label{font:700 var(--f10)/1 var(--font-small);letter-spacing:1.6px;text-transform:uppercase}
 .pos{color:var(--up)} .neg{color:var(--down)}
 
 /* ============ 5. 컴포넌트 — 카드/스탯/게이지 ============ */
@@ -182,24 +181,24 @@ table.dtable{width:100%;border-collapse:collapse}
 .dtable .sym-first{position:sticky;left:0;background:var(--card);z-index:1}   /* 보유종목 첫 열 고정(가로 스크롤 시 티커 유지) */
 
 /* ============ 7. 컴포넌트 — 칩/배지/버튼 ============ */
-.chip{display:inline-flex;align-items:center;gap:4px;font:800 11px/1 var(--font-text);padding:5px 10px;border-radius:9999px;white-space:nowrap}
+.chip{display:inline-flex;align-items:center;gap:4px;font:800 var(--f12)/1 var(--font-text);padding:5px 10px;border-radius:9999px;white-space:nowrap}
 .chip.pos{background:var(--up-soft);color:var(--up-ink)} .chip.neg{background:var(--down-soft);color:var(--down-ink)}
 .chip.ok{background:var(--green-soft);color:var(--green-ink)} .chip.bad{background:var(--red-soft);color:var(--red-ink)}
 .chip.mut{background:var(--card-2);color:var(--ink-2)}
 .chip.sim{background:var(--orange-soft);color:var(--orange)}
 #mkt-chip{border:1px solid var(--line-2)}   /* 톱바 유리 배경 위 card-2 칩 — 저대비 시 테두리로 경계 확보 */
-.regime-chip{display:inline-flex;font:700 11px/1 var(--font-text);text-transform:uppercase;letter-spacing:.3px;
+.regime-chip{display:inline-flex;font:700 var(--f12)/1 var(--font-text);text-transform:uppercase;letter-spacing:.3px;
   padding:5px 8px;border-radius:var(--r-mini);background:var(--card-2);color:var(--ink-2);border:1px solid var(--line-2);margin:0 5px 5px 0}
 .filter-chip{display:inline-flex;align-items:center;height:28px;padding:0 12px;border-radius:9999px;
   font:600 12px/1 var(--font-text);color:var(--ink-2);background:var(--card-2);border:none;
   cursor:pointer;transition:background .14s,color .14s;margin:0 6px 6px 0}
 .filter-chip.active{background:var(--sel);color:var(--blue)}
 @media (hover:hover){ .filter-chip:not(.active):hover{background:var(--hover)} }
-.side-badge{display:inline-block;font:800 10px/1 var(--font-text);padding:4px 7px;border-radius:5px;letter-spacing:.3px}
+.side-badge{display:inline-block;font:800 var(--f12)/1 var(--font-text);padding:4px 7px;border-radius:5px;letter-spacing:.3px}
 .side-badge.BUY{background:var(--up-soft);color:var(--up-ink)}
 .side-badge.SELL{background:var(--down-soft);color:var(--down-ink)}
 .side-badge.evt{background:transparent;border:1px solid var(--red);color:var(--red-ink)}   /* 상태/이벤트=아웃라인, 방향(BUY/SELL)=채움 필 — 형태로 분리 */
-.prot-badge{display:inline-block;font:700 10px/1 var(--font-text);padding:4px 7px;border-radius:5px;background:var(--violet-soft);color:var(--violet)}
+.prot-badge{display:inline-block;font:700 var(--f12)/1 var(--font-text);padding:4px 7px;border-radius:5px;background:var(--violet-soft);color:var(--violet)}
 .adot{width:8px;height:8px;border-radius:50%;flex:0 0 auto;margin-top:4px}
 .adot.ok{background:var(--green)} .adot.info{background:var(--ink-3)} .adot.warn{background:var(--orange)}
 .adot.halt,.adot.error{background:var(--red)}
@@ -255,6 +254,8 @@ table.dtable{width:100%;border-collapse:collapse}
   box-shadow:var(--el-pop);opacity:0;pointer-events:none;transition:opacity .18s ease,transform .18s ease}
 .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
 .toast.ok{background:var(--green)} .toast.err{background:var(--red-ink);color:#fff}   /* --red 는 흰글자 대비 4.5:1 미달 — 더 진한 ink 변형 */
+/* 다크모드 --blue/--red/--red-ink 가 밝아져 흰 라벨 대비 미달 — 잉크 반전. 기본 규칙(.btn.primary 등)보다 뒤에 둬야 이긴다 */
+@media (prefers-color-scheme:dark){ .btn.primary,.btn.danger,.toast.err{color:#0d1117} }
 .toast .tclose{margin-left:10px;background:none;border:none;color:inherit;font-weight:800;cursor:pointer;opacity:.85}
 
 /* ============ 10. 모션 — 페이지전환/플래시/펄스/스켈레톤 ============ */
@@ -292,10 +293,10 @@ table.dtable{width:100%;border-collapse:collapse}
 @media (hover:hover){ .chart-legend .lg[data-action]:hover{background:var(--hover)} }
 .chart-legend .sw{width:8px;height:8px;border-radius:2px;flex:0 0 auto}
 .pcurve{cursor:pointer}
-.chart-ylabel{position:absolute;right:2px;font-size:11px;font-family:var(--font-small);color:var(--ink-3);
+.chart-ylabel{position:absolute;right:2px;font-size:var(--f12);font-family:var(--font-small);color:var(--ink-3);
   font-variant-numeric:tabular-nums;pointer-events:none;white-space:nowrap;transform:translateY(-50%)}
 .chart-xlabel{position:absolute;bottom:2px;font-size:10px;font-family:var(--font-small);color:var(--ink-3);pointer-events:none;white-space:nowrap}
-.chart-mdlabel{position:absolute;font-size:11px;font-weight:700;pointer-events:none;white-space:nowrap}
+.chart-mdlabel{position:absolute;font-size:var(--f12);font-weight:700;pointer-events:none;white-space:nowrap}
 .curve-endlabel{position:absolute;display:flex;align-items:center;gap:4px;font:700 10px/1.3 var(--font-text);
   color:var(--ink-2);white-space:nowrap;pointer-events:none;padding:2px 6px 2px 5px;border-radius:6px;
   background:var(--card);box-shadow:0 0 0 1px var(--line)}   /* 텍스트는 ink(대비 확보), dot만 페르소나색 — 9색을 소형 텍스트색으로 쓰면 명도 낮아 대비 위험 */
@@ -339,25 +340,75 @@ code{background:var(--card-2);padding:1px 5px;border-radius:4px;font-size:.92em}
 .mkt-spark svg{width:100%;height:26px;display:block}
 .empty{display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center;color:var(--ink-3);font-size:var(--f13);padding:30px 10px}
 .empty svg{width:26px;height:26px;opacity:.45}
-#radar-main,#radar-volume,#radar-52w,#radar-surge{display:grid;grid-template-columns:1fr;gap:0 20px}
-@media (min-width:1440px){ #radar-main,#radar-volume,#radar-52w,#radar-surge{grid-template-columns:1fr 1fr} }
-.radar-item{display:flex;align-items:center;gap:12px;padding:8px 4px;border-bottom:1px solid var(--line-2);cursor:pointer}
+#radar-main,#radar-volume,#radar-52w,#radar-surge{display:grid;grid-template-columns:minmax(0,1fr);gap:0 20px}
+@media (min-width:1440px){ #radar-main{grid-template-columns:repeat(2,minmax(0,1fr))} }
+@media (max-width:1199px){ .radar-axis{grid-column:span 12} }
+.radar-item{display:grid;grid-template-columns:42px minmax(0,1fr) max-content;align-items:center;gap:6px 12px;min-width:0;padding:12px 4px;border-bottom:1px solid var(--line-2);cursor:pointer}
 .radar-item:last-child{border-bottom:none}
 @media (hover:hover){ .radar-item:hover{background:var(--hover)} }
-.radar-item .ring{position:relative;width:42px;height:42px;flex:0 0 auto}
+.radar-item .ring{position:relative;width:42px;height:42px;grid-row:1 / 3}
 .radar-item .ring .num{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font:800 12px/1 var(--font-text)}
-.radar-item .meta{flex:1;min-width:0}
-.radar-item .nm{font-weight:700;font-size:var(--f13)}
-.radar-item .nm .co{font-weight:500;color:var(--ink-3);font-size:var(--f11);margin-left:6px}
+.radar-item .meta{min-width:0;grid-column:2;grid-row:1}
+.radar-item .nm{display:flex;flex-wrap:wrap;gap:2px 6px;align-items:baseline;font-weight:700;font-size:var(--f13);word-break:keep-all;overflow-wrap:anywhere}
+.radar-item .nm .ticker{white-space:nowrap}
+.radar-item .nm .co{font-weight:500;color:var(--ink-3);font-size:var(--f11)}
 .radar-item .sct{font-size:var(--f11);color:var(--ink-3);margin-top:2px;display:flex;flex-wrap:wrap;gap:4px;align-items:center;font-variant-numeric:tabular-nums}
-.radar-item .sct .chip{padding:2px 7px;font-size:9px}
-.radar-item .pr{text-align:right;flex:0 0 auto}
+.radar-item .sct .chip{padding:2px 7px;font-size:var(--f12)}
+.radar-item .metric{white-space:nowrap}
+.radar-item .sector{word-break:keep-all;overflow-wrap:anywhere;min-width:0}
+.radar-item .spark{grid-column:2;grid-row:2}
+.radar-item .pr{grid-column:3;grid-row:1 / 3;text-align:right;white-space:nowrap}
 .radar-item .pr .p{font-weight:700;font-size:var(--f13)}
 .persona-row{cursor:pointer}
 .persona-row.sel td{background:var(--sel)}
 .persona-row:focus-visible,.radar-item:focus-visible,[role="button"]:focus-visible{outline:2px solid var(--blue-focus);outline-offset:-2px}
 .link-btn{background:none;border:none;padding:0;font:inherit;font-weight:700;color:var(--blue);cursor:pointer}
 @media (hover:hover){ .link-btn:hover{text-decoration:underline} }
+
+/* 넓은 화면에서는 비교를 먼저, 좁은 화면에서는 문서 흐름을 유지한다. */
+.content{max-width:1800px;margin-inline:auto}
+.page>*{min-width:0}
+#persona-detail{scroll-margin-top:72px}
+#persona-table{min-width:980px}
+#persona-table th{width:auto!important}
+#persona-table th:first-child{width:52px!important}
+#persona-table th:nth-child(2){width:25%!important}
+#persona-table th:nth-child(9){width:160px!important}
+#persona-table tbody td{height:62px}
+#persona-table td:nth-child(2){white-space:normal;min-width:210px;max-width:290px}
+#persona-table td:nth-child(2) .t-cap{margin-top:4px}
+#persona-table th:nth-child(2),#persona-table td:nth-child(2){position:sticky;left:0;background:var(--card);z-index:2}
+#persona-table th:nth-child(2){z-index:11}
+#persona-table tr.sel td{background:var(--sel)}
+#persona-table tr.sel td:nth-child(2){background:var(--card-2)}
+.comparison-heading{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px}
+.comparison-heading p{margin:0 0 12px}
+#persona-chart-card .card-title{flex-wrap:wrap;gap:12px}
+#persona-legend{gap:10px 16px}
+#persona-legend .lg{min-height:32px;padding:4px 8px;margin:0;background:var(--card-2);border-radius:8px}
+#persona-overlay .curve-endlabel{display:none} /* 이름은 줄 겹침이 없는 범례에서 읽는다. */
+#account-source{margin:12px 0 0;line-height:1.6;letter-spacing:0}
+@media(min-width:1250px){.g3{grid-column:span 3}.g8{grid-column:span 8}}
+@media(max-width:1050px){
+ .sidebar{width:164px}.shell{margin-left:164px}.content{padding:16px}
+ .g4,.g8{grid-column:span 12}.g3{grid-column:span 6}
+ .t-hero{font-size:34px}.t-statval{font-size:28px}
+}
+@media(max-width:720px){
+ .sidebar{position:static;width:auto;border-right:0;border-bottom:1px solid var(--line)}
+ .brand{padding:12px 16px}.sidebar-foot{display:none}
+ .nav{display:flex;padding:0 8px 8px;overflow-x:auto;flex:none}
+ .nav a{flex:0 0 auto;margin:0 2px;min-height:44px;padding:0 10px;gap:6px}
+ .nav a svg{width:16px}.shell{margin-left:0}.topbar{padding:0 16px;height:auto;min-height:52px;gap:8px}
+ .topbar-right{gap:8px;flex-wrap:wrap;justify-content:flex-end}.fresh-text{display:none}
+ .content{padding:16px 12px 36px}.page.active{gap:16px}
+ .g6{grid-column:span 12}.card-pad,.hero-card{padding:18px}
+ .g3 .t-statval{font-size:25px}.stat-top{gap:6px;margin-bottom:12px}.stat-lbl{line-height:1.4}
+ #persona-detail>div>div{min-width:0!important;flex-basis:100%!important}
+ #persona-detail .msct{display:none}.tbl-wrap{max-height:70vh}
+ .chart-tip{max-width:240px}.chart-xlabel{font-size:9px}
+}
+
 </style>
 </head>
 <body>
@@ -394,7 +445,7 @@ code{background:var(--card-2);padding:1px 5px;border-radius:4px;font-size:.92em}
     <div class="card hero-card g6" id="hero-card">
       <div class="t-label" style="color:var(--ink-3)">TOTAL EQUITY <span class="chip sim" id="sim-badge" style="display:none;vertical-align:middle">시뮬레이션 — 실계좌 아님</span></div>
       <div class="t-hero flash" id="hero-total">--</div>
-      <div id="hero-delta" style="margin-top:10px"></div>
+      <div id="hero-delta" style="margin-top:10px"></div><p class="t-cap" id="account-source"></p>
     </div>
     <div class="card card-pad g6" id="hero-spark-card">
       <div class="card-title">최근 추이</div>
@@ -434,23 +485,23 @@ code{background:var(--card-2);padding:1px 5px;border-radius:4px;font-size:.92em}
 
   <!-- ===== 페르소나 ===== -->
   <section class="page" data-page="persona" id="pg-persona">
-    <div class="card g12"><div class="card-pad" style="padding-bottom:0"><div class="card-title">비교</div></div>
+    <div class="card card-pad g12" id="persona-chart-card">
+      <div class="card-title" style="display:flex;justify-content:space-between;align-items:center">
+        <span>관측 수익률 추이</span>
+        <span id="pc-range-chips"></span>
+      </div>
+      <p class="t-cap">백테스트 제외 · 평가 기록이 있는 페르소나만 표시 · 동일 기간 비교 가능 여부는 아래 모니터에서 확인하세요</p><div id="persona-overlay"></div>
+      <div class="chart-legend" id="persona-legend"></div>
+    </div>
+
+    <div class="card g12" id="persona-comparison"><div class="card-pad comparison-heading" style="padding-bottom:0"><h2 class="card-title">페르소나 비교</h2><p class="t-cap">행을 선택하면 보유·체결 상세가 열립니다 · 좁은 화면에서는 표를 좌우로 이동하세요</p></div>
       <div class="tbl-wrap"><table class="dtable" id="persona-table"><thead><tr>
         <th style="width:1%;text-align:left;padding-left:16px"></th>
         <th style="width:1%;text-align:left">페르소나</th>
         <th style="width:1%">수익률</th><th style="width:1%">당일</th>
         <th style="width:1%">승률</th><th style="width:1%">PF</th><th style="width:1%">기대값</th><th style="width:1%">거래수</th>
-        <th>Equity</th><th style="width:1%">상태</th>
+        <th>자산 추이</th><th style="width:1%">상태</th>
       </tr></thead><tbody id="persona-tbody"></tbody></table></div></div>
-
-    <div class="card card-pad g12">
-      <div class="card-title" style="display:flex;justify-content:space-between;align-items:center">
-        <span>수익률 비교 (SPY 대비)</span>
-        <span id="pc-range-chips"></span>
-      </div>
-      <div id="persona-overlay"></div>
-      <div class="chart-legend" id="persona-legend"></div>
-    </div>
 
     <div class="card card-pad g12" id="persona-detail" style="display:none"></div>
   </section>
@@ -459,9 +510,9 @@ code{background:var(--card-2);padding:1px 5px;border-radius:4px;font-size:.92em}
   <section class="page" data-page="radar" id="pg-radar">
     <div class="card card-pad g12"><div class="card-title">모멘텀 복합 랭킹 · 0.6×20일 + 0.4×60일 정규화</div><div id="radar-main"></div></div>
     <div class="sec"><h2>다축 스캐너</h2><p>컴포짓 랭킹이 못 잡는 축 3종 동시</p></div>
-    <div class="card card-pad g4"><div class="card-title">거래량 급증</div><div id="radar-volume"></div></div>
-    <div class="card card-pad g4"><div class="card-title">52주 고점 근접</div><div id="radar-52w"></div></div>
-    <div class="card card-pad g4"><div class="card-title">급등 (5일)</div><div id="radar-surge"></div></div>
+    <div class="card card-pad g4 radar-axis"><div class="card-title">거래량 급증</div><div id="radar-volume"></div></div>
+    <div class="card card-pad g4 radar-axis"><div class="card-title">52주 고점 근접</div><div id="radar-52w"></div></div>
+    <div class="card card-pad g4 radar-axis"><div class="card-title">급등 (5일)</div><div id="radar-surge"></div></div>
   </section>
 
   <!-- ===== 저널 ===== -->
@@ -477,7 +528,7 @@ code{background:var(--card-2);padding:1px 5px;border-radius:4px;font-size:.92em}
       <div class="card card-pad">
         <div class="card-title" style="display:flex;justify-content:space-between;align-items:center">
           <span id="sr-file">Signal Review</span>
-          <button class="btn ghost" style="height:28px;padding:0 12px;font-size:11px" onclick="openReviewModal()">전체화면</button>
+          <button class="btn ghost" style="height:28px;padding:0 12px;font-size:var(--f12)" onclick="openReviewModal()">전체화면</button>
         </div>
         <div class="reviewbox" id="sr-body"></div>
       </div>
@@ -612,9 +663,9 @@ code{background:var(--card-2);padding:1px 5px;border-radius:4px;font-size:.92em}
   // 9종 페르소나 아이덴티티 색(팔레트 산출 근거는 CSS --persona-* 선언부 주석) + 범례/끝라벨용 짧은 이름
   const PERSONA_COLOR = {buffett:"var(--persona-buffett)",buffett_v2:"var(--persona-buffett_v2)",wood:"var(--persona-wood)",
     oneil:"var(--persona-oneil)",livermore:"var(--persona-livermore)",chartist:"var(--persona-chartist)",
-    livermore_swing:"var(--persona-livermore_swing)",livermore_ctl:"var(--persona-livermore_ctl)",chartist_ctl:"var(--persona-chartist_ctl)"};
+    livermore_swing:"var(--persona-livermore_swing)",livermore_ctl:"var(--persona-livermore_ctl)",chartist_ctl:"var(--persona-chartist_ctl)",canslim_rdcf:"var(--orange)",oneil_daily:"var(--blue)"};
   const PERSONA_SHORT = {buffett:"버핏",buffett_v2:"버핏v2",wood:"우드",oneil:"오닐",livermore:"리버모어",
-    chartist:"차티스트",livermore_swing:"리버모어S",livermore_ctl:"리버모어C",chartist_ctl:"차티스트C"};
+    chartist:"차티스트",livermore_swing:"리버모어S",livermore_ctl:"리버모어C",chartist_ctl:"차티스트C",canslim_rdcf:"오닐 역DCF",oneil_daily:"오닐 일봉"};
   function personaColor(name){ return PERSONA_COLOR[name] || "var(--ink-3)"; }
   function pnlMood(v){ v=v||0; return v>=1.5?"ecs":v>=0.15?"hap":v>-0.15?"neu":v>-1.5?"wor":"sad"; }
   function personaMood(p){ return p.halted ? "ko" : (!marketOpenNow() ? "slp" : pnlMood(p.daily_pnl_pct!=null?p.daily_pnl_pct:p.ret)); }
@@ -746,7 +797,7 @@ code{background:var(--card-2);padding:1px 5px;border-radius:4px;font-size:.92em}
   }
   // 페르소나 오버레이 — 9종 고유색 2px 풀컬러(고스트 폐지, "9색 금지" 스펙은 실사용 구분불가 판정으로 교체) + 곡선 끝 직접 라벨
   function personaOverlayChart(curves, spy, selName){
-    const W=1000, H=280, P=10, RPAD=86, x0=P, x1=W-RPAD;   // RPAD 52→86: 끝라벨(짧은 이름 칩) 자리
+    const W=1000, H=340, P=20, RPAD=180, x0=P, x1=W-RPAD;   // RPAD 52→86: 끝라벨(짧은 이름 칩) 자리
     curves = curves||[];
     const allDates = [...new Set([...curves.flatMap(c=>c.dates||[]), ...((spy&&spy.dates)||[])])].sort();
     if(allDates.length<2 || !curves.length) return {html:empty("데이터 없음"), gd:null};
@@ -1172,9 +1223,9 @@ code{background:var(--card-2);padding:1px 5px;border-radius:4px;font-size:.92em}
 
   // ============ 8. 셸(사이드바/톱바) ============
   function renderShell(d){
-    const isLive = (d.meta.source||"").startsWith("broker");
+    const isLive = (d.meta.source||"").startsWith("broker") && d.meta.source!=="broker:paper";
     const bp = (d.control.params||[]).find(p=>p.k==="Broker"); BROKER = bp?bp.v:"paper";
-    $("brand-cap").textContent = isLive ? (d.meta.source_label||"실계좌") : "paper";
+    $("brand-cap").textContent = isLive ? "실계좌" : "모의매매";
     const halted = d.control.risk==="HALTED";
     $("sf-dot").className = "sf-dot " + (halted?"halt":"arm");
     $("sf-txt").textContent = halted ? "정지됨 (HALT)" : "가동중 (ARMED)";
@@ -1206,6 +1257,7 @@ code{background:var(--card-2);padding:1px 5px;border-radius:4px;font-size:.92em}
   function renderOverview(d){
     const s = d.summary || {};
     const isSim = d.meta && d.meta.source === "simulated";   // 시뮬 폴백 오인 방지(사용자 보고) — 실계좌(broker:*)면 전부 숨김
+    $("account-source").textContent = d.meta?.source_label || "출처 미확인";
     $("sim-badge").style.display = isSim ? "" : "none";
     $("sim-tag-holdings").style.display = isSim ? "" : "none";
     $("sim-tag-eq").style.display = isSim ? "" : "none";
@@ -1370,9 +1422,9 @@ code{background:var(--card-2);padding:1px 5px;border-radius:4px;font-size:.92em}
   function renderFees(d){
     const fe=d.fees; const el=$("fees-body");
     if(!fe){ el.innerHTML = empty("수수료 데이터 없음 (시뮬)"); return; }
-    const row=(k,v,n)=>`<div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--line-2)"><span class="t-cap">${k}</span><span style="font-weight:700">${usd2(v)} <span class="t-cap">(${n}건)</span></span></div>`;
+    const row=(k,v,n)=>`<div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--line-2)"><span class="t-cap">${k}</span><span style="font-weight:700">${v==null?"미확인":usd2(v)} <span class="t-cap">(${n}건 기록)</span></span></div>`;
     el.innerHTML = row("오늘", fe.today, fe.today_n) + row("이번 달", fe.month, fe.month_n) + row("전체 누적", fe.total, fe.total_n)
-      + (fe.est?`<div class="t-cap" style="margin-top:8px">체결가×수량×브로커 수수료율 추정 · $10 이하 무료</div>`:"");
+      + (fe.complete===false?`<div class="t-cap" style="margin-top:8px">수수료 미기록 ${fe.missing.total}건 · 확인된 합계 ${usd2(fe.known_total)} · 전체 비용 판정 불가</div>`:"");
   }
   const LEVEL_LABEL = {ok:"정상", info:"정보", warn:"경고", halt:"중단", error:"오류"};
   function adotHTML(level){
@@ -1390,7 +1442,7 @@ code{background:var(--card-2);padding:1px 5px;border-radius:4px;font-size:.92em}
     el.innerHTML = items.length ? items.map((n,i)=>`<div style="padding:9px 0;border-bottom:1px solid var(--line-2);cursor:pointer" data-action="openNewsModal" data-arg="${i}" tabindex="0" role="button" aria-label="${esc(n.ht)} — 상세 보기">
       <div class="t-cap">${esc(n.tm||"")} · ${esc(n.cat||"")}</div>
       <div class="t-body" style="font-weight:600;margin-top:2px">${esc(n.ht)}</div></div>`).join("")
-      : empty("뉴스 없음");
+      : empty(d.meta?.live_news?"뉴스 없음":"뉴스 미수신");
   }
   function renderHeroSpark(d){   // 히어로 옆 g4 — 전폭 공허 대신 최근 추이 미니스파크
     renderIf("hero-spark", {c:d.curve, e:d.equity_curve}, () => {
@@ -1412,14 +1464,17 @@ code{background:var(--card-2);padding:1px 5px;border-radius:4px;font-size:.92em}
     if(CUR_PERSONA) renderPersonaDetail(d, CUR_PERSONA);
   }
   function renderPersonaTable(d){
-    const list = (d.paper && d.paper.personas) || [];
+    const list = [...((d.paper && d.paper.personas) || [])];
+    (d.paper?.roster || []).forEach(r=>{if(!list.some(p=>p.name===r.name)) list.push({...r,strategy:r.reason,pending:true});});
+    const healthBy = Object.fromEntries((d.paper?.health?.personas||[]).map(h=>[h.name,h]));
     const statsBy = {}; ((d.paper && d.paper.stats) || []).forEach(s => statsBy[s.name] = s);
-    renderIf("persona-table", {list, stats:d.paper&&d.paper.stats, sel:CUR_PERSONA}, () => {
+    renderIf("persona-table", {list, stats:d.paper&&d.paper.stats, health:healthBy, sel:CUR_PERSONA}, () => {
       $("persona-tbody").innerHTML = list.length ? list.map(p=>{
         const mood = personaMood(p);
         const spk = sparkline((p.curve||[]).slice(-30), upc(p.ret), 120, 30, null, true);
+        const health = healthBy[p.name] || p.health || {};
         const badges = (p.halted?`<span class="chip bad">HALT</span>`:"") + (p.intraday?`<span class="chip mut">장중</span>`:"");
-        const st = statsBy[p.name] || {}, nt = st.n_trades || 0;
+        const st = statsBy[p.name] || {}, nt = st.n_trades;
         const pfTxt = st.profit_factor==null ? "—" : st.profit_factor.toFixed(2);
         return `<tr class="persona-row ${p.name===CUR_PERSONA?'sel':''}" data-persona="${esc(p.name)}" data-action="selectPersona" data-arg="${esc(p.name)}" tabindex="0" role="button" aria-label="${esc(p.label||p.name)} 상세 보기">
           <td>${mascotHTML(p.name, mood, 36)}</td>
@@ -1427,14 +1482,14 @@ code{background:var(--card-2);padding:1px 5px;border-radius:4px;font-size:.92em}
             <div style="font-weight:700"><span class="pdot" style="background:${personaColor(p.name)}"></span>${esc(p.label||p.name)}</div>
             <div class="t-cap">${esc(p.strategy||"—")}</div>
           </td>
-          <td class="num ${sgn(p.ret)}">${pc(p.ret)}</td>
+          <td class="num ${p.ret!=null?sgn(p.ret):''}">${p.ret!=null?pc(p.ret):"—"}</td>
           <td class="num ${sgn(p.daily_pnl_pct||0)}">${p.daily_pnl_pct!=null?pc(p.daily_pnl_pct):"—"}</td>
           <td class="num">${nt?st.win_rate+"%":"—"}</td>
           <td class="num">${pfTxt}</td>
           <td class="num">${nt?usd0(st.expectancy):"—"}</td>
-          <td class="num">${nt||"—"}</td>
+          <td class="num">${nt??"—"}</td>
           <td>${spk}</td>
-          <td>${badges||`<span class="t-cap">정상</span>`}</td></tr>`;
+          <td>${badges}<span class="t-cap">${p.halted || health.reconcile_ok===false || health.status==="attention"?"확인 필요":p.pending?"평가 대기":health.status==="ok"?"정상 관측":health.status==="legacy"?"이전 기록":"관측 대기"}</span></td></tr>`;
       }).join("") : `<tr><td colspan="10">${empty("모의거래 데이터 없음 (페르소나 home 미설정)")}</td></tr>`;
     });
   }
@@ -1442,6 +1497,7 @@ code{background:var(--card-2);padding:1px 5px;border-radius:4px;font-size:.92em}
     CUR_PERSONA = (CUR_PERSONA===name) ? null : name;
     renderPersonaPage(D);
     if(!CUR_PERSONA) $("persona-detail").style.display="none";
+    else $("persona-detail").scrollIntoView({block:"nearest"});
   }
   // 곡선 전부가 상시 풀컬러(고스트 폐지)이므로 hover 는 "강조/감쇠"만 담당 — 선택 상태와 무관, 벗어나면 항상 전부 복귀
   function pcHoverPreview(name){
@@ -1460,8 +1516,8 @@ code{background:var(--card-2);padding:1px 5px;border-radius:4px;font-size:.92em}
     $("pc-range-chips").innerHTML = ["전체","1M","1W"].map(r=>`<button class="filter-chip ${r===_pcRange?'active':''}" data-action="pcRangeSet" data-arg="${r}">${r}</button>`).join("");
     const paper = d.paper;
     renderIf("persona-overlay", {curves:paper&&paper.curves, spy:paper&&paper.spy, range:_pcRange, sel:CUR_PERSONA}, () => {
-      if(!paper || !paper.curves || !paper.curves.length){ $("persona-overlay").innerHTML = empty("데이터 없음"); $("persona-legend").innerHTML=""; return; }
-      let curves = paper.curves, spy = paper.spy||null;
+      if(!paper || !(paper.curves||[]).some(c=>!c.backtest)){ $("persona-overlay").innerHTML = empty("현재 실험의 평가 기록 대기 · 백테스트는 성과 추이에서 제외"); $("persona-legend").innerHTML=""; return; }
+      let curves = paper.curves.filter(c=>!c.backtest), spy = paper.spy||null;
       const cutN = _pcRange==="1M"?30:(_pcRange==="1W"?7:0);
       if(cutN){   // index.html:1164-1183 이식 — 기간창 리베이스(창 시작일 0%부터)
         const lastD = [...curves.flatMap(c=>c.dates||[]), ...((spy&&spy.dates)||[])].sort().pop();
@@ -1490,7 +1546,12 @@ code{background:var(--card-2);padding:1px 5px;border-radius:4px;font-size:.92em}
   function renderPersonaDetail(d, name){
     const p = ((d.paper && d.paper.personas)||[]).find(x=>x.name===name);
     const el = $("persona-detail");
-    if(!p){ el.style.display="none"; return; }
+    if(!p){
+      const pending=(d.paper?.roster||[]).find(r=>r.name===name);
+      el.style.display=pending?"":"none";
+      if(pending) el.innerHTML=`<h2 class="card-title">${esc(pending.label||name)}</h2><p class="t-body">${esc(pending.reason||"첫 평가 관측 대기")}</p><p class="t-cap">초기 현금 ${pending.initial_balance?.cash!=null?usd0(pending.initial_balance.cash):"—"} · 평가액·수익률은 아직 집계되지 않았습니다.</p>`;
+      return;
+    }
     el.style.display="";
     const s = p.summary||{};
     const mood = personaMood(p);
@@ -1523,17 +1584,17 @@ code{background:var(--card-2);padding:1px 5px;border-radius:4px;font-size:.92em}
 
   // ============ 12. 레이더(Radar) ============
   function radarItemHTML(r, axis){
-    const mom = `20일 <span class="${sgn(r.r20)}">${pc(r.r20)}</span> · 60일 <span class="${sgn(r.r60)}">${pc(r.r60)}</span>`;
+    const mom = `<span class="metric">20일 <span class="${sgn(r.r20)}">${pc(r.r20)}</span></span><span class="metric">60일 <span class="${sgn(r.r60)}">${pc(r.r60)}</span></span>`;
     const tags = [];
     if(r.aligned) tags.push(`<span class="chip ok">정렬</span>`);
     if(axis==="volume") tags.push(`<span class="chip mut">×${(r.vol_surge||0).toFixed(1)}</span>`);
     else if(axis==="52w") tags.push(`<span class="chip mut">${((r.near_52h||0)*100).toFixed(0)}%</span>`);
-    else if(r.note) tags.push(`<span>${esc(r.note)}</span>`);
+    else if(r.note) tags.push(`<span class="metric">${esc(r.note)}</span>`);
     return `<div class="radar-item" data-action="openSymbol" data-arg="${esc(r.tk)}" tabindex="0" role="button" aria-label="${esc(r.tk)} ${esc(r.name||"")} 상세 보기">
       <div class="ring">${ringSVG(r.score, scoreCol(r.score))}<div class="num">${r.score}</div></div>
-      <div class="meta"><div class="nm">${esc(r.tk)}<span class="co">${esc(r.name)}</span></div>
-        <div class="sct"><span>${esc(r.sector||"")} · ${mom}</span>${tags.join("")}</div></div>
-      <div>${sparkline(r.spark, upc(r.chg), 60, 24)}</div>
+      <div class="meta"><div class="nm"><span class="ticker">${esc(r.tk)}</span><span class="co">${esc(r.name)}</span></div>
+        <div class="sct"><span class="sector">${esc(r.sector||"")}</span>${mom}${tags.join("")}</div></div>
+      <div class="spark">${sparkline(r.spark, upc(r.chg), 60, 24)}</div>
       <div class="pr"><div class="p">${usd2(r.price)}</div><div class="${sgn(r.chg)}">${pc(r.chg)}</div></div></div>`;
   }
   function renderRadarPage(d){
@@ -1547,7 +1608,7 @@ code{background:var(--card-2);padding:1px 5px;border-radius:4px;font-size:.92em}
   let _journalWho = "전체", _auditLevel = "전체";
   function mergedDecisions(d){
     const out = [];
-    (d.decisions||[]).forEach(x=>out.push({...x, who:"실계좌"}));
+    (d.decisions||[]).forEach(x=>out.push({...x, who:d.meta?.source==="broker:paper"?"기본 모의장부":"실계좌"}));
     ((d.paper&&d.paper.personas)||[]).forEach(p=>(p.decisions||[]).forEach(x=>out.push({...x, who:p.label||p.name})));
     out.sort((a,b)=> String(b.ts||"").localeCompare(String(a.ts||"")));
     return out;
@@ -1714,5 +1775,7 @@ code{background:var(--card-2);padding:1px 5px;border-radius:4px;font-size:.92em}
   api("/api/health").catch(()=>{ if(CONN==="boot") setConn("offline"); });
   refreshData(false);
 </script>
+<link rel="stylesheet" href="/paper-integrity.css?v=20261028-wide2" />
+<script src="/paper-integrity.js?v=20261028-wide2" defer></script>
 </body>
 </html>

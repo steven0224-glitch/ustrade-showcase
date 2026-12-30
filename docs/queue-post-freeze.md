@@ -243,3 +243,18 @@
   현재 저널에 진입/청산별 실현 슬리피지가 분리 기록되지 않으므로 **관찰 항목 추가가 먼저**다
   (`run_intraday.snapshot()` 의 `orders[].reason` 으로 보호청산 구분은 이미 가능).
   출처: 2026-08-28 gs-quant 실독.
+
+- **2026-10-30 · fleet 경보에서 "체결 진행 중"을 장애와 분리**: `paper_observation.py:389-390` 은
+  최신 런의 `status` 가 `error`·`partial` 이면 무조건 `run_error`/`run_partial` 로 경보한다. 그런데
+  paper 체결 모델은 틱(5분)마다 직전 완결 분봉 거래량의 1% 까지만 사고(`paper_workflow.py:144`
+  `participation_rate=.01`, `broker/paper.py:157-188`) 체결 시세가 180s 를 넘으면 그 틱을 error 로
+  끝낸다(`paper_market.py:41,52`). 그래서 저거래 종목에 큰 신규 진입이 있는 날은 장애 없이도 경보가
+  쏟아진다. 실측: v3-10 첫날(세션 10-29) buffett·buffett_v2 가 13:30~19:30Z 동안 error 28/29·partial 44
+  런을 내고 19:30Z 에 ok 로 완결했다. 그 사이 error↔partial 교대로 지문이 바뀌어 60분 쿨다운마다 경보
+  4건(KST 23:00~02:45)과 회복 1건(04:35)이 나갔다. 제안: reason 이 `liquidity cap`·`quote liquidity
+  exhausted`·`stale raw minute`·`no completed raw minute` 뿐이고 같은 세션 안에서 체결이 진행 중이면
+  (직전 N틱 안에 체결 있음, 장 마감 전) `filling` 같은 비경보 상태로 두고, 장 마감까지 `ok` 가 없을 때만
+  경보한다. 착수 조건: `paper_observation.py` 는 루트 `*.py` 라 `experiment.code_identity()` 해시에
+  들어간다 — **다음 실험 버전 범프 때 함께**(사람 승인, execution memory 2026-10-06 규칙). 착수 시
+  2틱 지속·60분 쿨다운·즉시 회복 규칙과 reason 패턴 매칭을 테스트로 묶는다(10-29 runs.jsonl 재생).
+  출처: 2026-10-30 대화(텔레그램 경보 판독), execution memory 같은 날 [hazard].

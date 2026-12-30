@@ -1033,15 +1033,19 @@ def test_load_atomic_corrupt():
 
 
 def test_paper_missing_price_fallback():
-    print("[BOOK-FIX2] 영속 보유가 당일 패널서 빠져 price_fn KeyError → get_account/청산 평단 폴백(책 동결 방지)")
+    print("[BOOK-FIX2] 시세 없는 보유는 참고 평가만 허용하고 가상 매도는 거부")
     snap = {"INPANEL": 100.0}   # ORPHAN 은 패널에 없음
     pb = PaperBroker(cash=500.0, price_fn=lambda s: snap[s], commission=0.0, spread=0.0, slippage=0.0)
     pb._positions["ORPHAN"] = Position("ORPHAN", 2.0, 50.0)   # 보유하나 당일 패널 결측(다운로드 실패 등)
     acct = pb.get_account()
     check("get_account 평단 폴백(KeyError crash 없음)", abs(acct.equity - (500.0 + 2.0 * 50.0)) < 1e-9, acct.equity)
-    o = pb.place_order(OrderRequest(symbol="ORPHAN", side=Side.SELL, qty=2.0, order_type=OrderType.MARKET))
-    check("ORPHAN 청산 평단 체결(책 동결 방지)", o.status == o.status.FILLED, o.status)
-    check("청산 후 ORPHAN 제거(자가복구)", "ORPHAN" not in pb._positions)
+    threw = False
+    try:
+        pb.place_order(OrderRequest(symbol="ORPHAN", side=Side.SELL, qty=2.0, order_type=OrderType.MARKET))
+    except KeyError:
+        threw = True
+    check("ORPHAN 시세 누락 매도 거부", threw)
+    check("미체결 현금·보유 보존", pb._cash == 500.0 and pb._positions["ORPHAN"].qty == 2.0)
     threw = False
     try:
         pb.place_order(OrderRequest(symbol="NOPE", side=Side.BUY, qty=1, order_type=OrderType.MARKET))
@@ -1051,7 +1055,7 @@ def test_paper_missing_price_fallback():
 
 
 def test_guarded_orphan_sell_fallback():
-    print("[BOOK-FIX3] GuardedBroker(배포 경로) orphan SELL — 시세없어도 inner 위임(평단폴백 청산 도달, 책동결 방지)")
+    print("[BOOK-FIX3] GuardedBroker 경유 시세 없는 매도도 가상체결 거부")
     from broker.guardrail import GuardedBroker
 
     class _FakeKS:   # place_order orphan-SELL 경로는 is_halted 만 호출(이후 get_quote 예외→위임)
@@ -1068,9 +1072,13 @@ def test_guarded_orphan_sell_fallback():
     pb = PaperBroker(cash=100.0, price_fn=lambda s: snap[s], commission=0.0, spread=0.0, slippage=0.0)
     pb._positions["ORPHAN"] = Position("ORPHAN", 2.0, 50.0)
     gb = GuardedBroker(pb, _FakeKS())
-    o = gb.place_order(OrderRequest(symbol="ORPHAN", side=Side.SELL, qty=2.0, order_type=OrderType.MARKET))
-    check("GuardedBroker orphan SELL 체결(get_quote KeyError→inner 위임→평단폴백)", o.status == o.status.FILLED, o.status)
-    check("청산 후 ORPHAN 제거(배포경로 자가복구)", "ORPHAN" not in pb._positions)
+    threw = False
+    try:
+        gb.place_order(OrderRequest(symbol="ORPHAN", side=Side.SELL, qty=2.0, order_type=OrderType.MARKET))
+    except KeyError:
+        threw = True
+    check("GuardedBroker orphan SELL 시세 오류 전달", threw)
+    check("가드 경유 미체결 현금·보유 보존", pb._cash == 100.0 and pb._positions["ORPHAN"].qty == 2.0)
     threw = False
     try:
         gb.place_order(OrderRequest(symbol="NOPE", side=Side.BUY, qty=1, order_type=OrderType.MARKET))
@@ -1272,6 +1280,39 @@ def test_total_dd_trip_flattens_longs():
         live_engine.select = orig_sel
 
 
+def test_snapshot_yf_units():
+    print("[SNAP-YF] yfinance 행 변환 — FMP 시절 단위(비율) 유지: D/E÷100·배당 비율·EPS/가격·FCF 4분기합·P/B=시총/자본")
+    cols = pd.to_datetime(["2026-06-30", "2026-03-31", "2025-12-31", "2025-09-30"])
+
+    class Tk:
+        ticker = "XYZ"
+        info = {"trailingPE": 20.0, "priceToSalesTrailing12Months": 5.0, "profitMargins": 0.25,
+                "trailingAnnualDividendYield": 0.012, "dividendYield": 1.2, "marketCap": 1000.0,
+                "returnOnEquity": 0.3, "debtToEquity": 150.0, "trailingEps": 2.0, "currentPrice": 50.0,
+                "priceToBook": 0.001}
+        quarterly_cashflow = pd.DataFrame([[10.0, 10.0, 10.0, 20.0]], index=["Free Cash Flow"], columns=cols)
+        quarterly_balance_sheet = pd.DataFrame([[200.0, 190.0, 180.0, 170.0], [400.0, 400.0, 400.0, 400.0]],
+                                               index=["Stockholders Equity", "Invested Capital"], columns=cols)
+        quarterly_income_stmt = pd.DataFrame([[25.0, 25.0, 25.0, 25.0], [0.2, 0.2, 0.2, 0.2]],
+                                             index=["EBIT", "Tax Rate For Calcs"], columns=cols)
+
+    r = ff._yf_row(Tk())
+    check("debt_equity % → 비율(150 → 1.5)", r["debt_equity"] == 1.5, r["debt_equity"])
+    check("div_yield = trailingAnnualDividendYield(비율), dividendYield(%) 미사용", r["div_yield"] == 0.012, r["div_yield"])
+    check("earnings_yield = EPS/가격", abs(r["earnings_yield"] - 0.04) < 1e-12, r["earnings_yield"])
+    check("fcf_yield = 4분기 FCF 합/시총", abs(r["fcf_yield"] - 0.05) < 1e-12, r["fcf_yield"])
+    check("pb = 시총/최근 자기자본(info priceToBook 무시)", abs(r["pb"] - 5.0) < 1e-12, r["pb"])
+    check("roic = EBIT TTM×(1−세율)/IC", abs(r["roic"] - 0.2) < 1e-12, r["roic"])
+
+    class Short(Tk):
+        quarterly_cashflow = pd.DataFrame([[10.0, 10.0, 10.0, float("nan")]], index=["Free Cash Flow"], columns=cols)
+        quarterly_income_stmt = property(lambda self: (_ for _ in ()).throw(RuntimeError("yf down")))
+
+    r2 = ff._yf_row(Short())
+    check("FCF 4분기 미만 → fcf_yield None(중립)", r2["fcf_yield"] is None, r2["fcf_yield"])
+    check("손익표 실패는 roic 만 None, info 필드는 유지", r2["roic"] is None and r2["pe"] == 20.0, r2)
+
+
 def main():
     print("=" * 70)
     print(" 모의매매 페르소나 검증 — 네트워크 없음 (합성·몽키패치)")
@@ -1301,7 +1342,8 @@ def main():
               test_book_qty_2dp_policy, test_order_reason_recorded,
               test_fmp_pacing_env_override,
               test_control_personas_and_dials, test_last_reselect_session,
-              test_reselect_hold_gate, test_total_dd_trip_flattens_longs):
+              test_reselect_hold_gate, test_total_dd_trip_flattens_longs,
+              test_snapshot_yf_units):
         t()
         print()
     print("=" * 70)

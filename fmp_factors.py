@@ -1,7 +1,7 @@
 """FMP 무료티어 팩터 — 어닝 서프라이즈(백테스트가능) + 현재 펀더멘털 스냅샷(라이브).
 
 - earnings_surprise_panel: epsActual vs epsEstimated → PEAD 팩터 (시점데이터, IC 백테스트 가능)
-- snapshot: 현재 ratios-ttm/key-metrics-ttm → 라이브 품질/가치 필터용 (과거 없음 = 백테스트 불가)
+- snapshot: 현재 TTM 펀더멘털(yfinance — FMP 무료 플랜 심볼 제한으로 교체) → 라이브 품질/가치 필터용 (과거 없음 = 백테스트 불가)
 """
 import re
 
@@ -59,35 +59,78 @@ def earnings_surprise_panel(tickers, index, fmp=None, drift_days=63):
 
 
 # 라이브 필터용 현재 펀더멘털 (백테스트 불가 — 스냅샷)
-SNAPSHOT_FIELDS = {
-    "pe": ("ratios", "priceToEarningsRatioTTM"),
-    "pb": ("ratios", "priceToBookRatioTTM"),
-    "ps": ("ratios", "priceToSalesRatioTTM"),
-    "debt_equity": ("ratios", "debtToEquityRatioTTM"),
-    "net_margin": ("ratios", "netProfitMarginTTM"),
-    "div_yield": ("ratios", "dividendYieldTTM"),
-    "earnings_yield": ("metrics", "earningsYieldTTM"),
-    "fcf_yield": ("metrics", "freeCashFlowYieldTTM"),
-    "market_cap": ("metrics", "marketCap"),
-    # 품질 대리변수 — ROE/ROIC 는 ratios-ttm 이 아니라 key-metrics-ttm 소스(fmp_cache 실측).
-    # 이미 호출하는 엔드포인트라 추가 API 콜 0. 구캐시엔 없을 수 있으나 결측=NaN=중립(기존 정책).
-    "roe": ("metrics", "returnOnEquityTTM"),
-    "roic": ("metrics", "returnOnInvestedCapitalTTM"),   # 점수 미반영(관측용) — 품질 재설계 시 ROE 대체 후보
+# 2026-10-12 까지는 FMP ratios-ttm·key-metrics-ttm 이었으나 FMP 무료 플랜은 이 두 엔드포인트를 소수
+# 심볼(AAPL·MSFT·NVDA 등)에만 연다(나머지 402 "symbol not available under your current
+# subscription"). buffett·buffett_v2 후보는 07-21 이후 전 세션 20/20 결측, wood 는 63~73% 결측이었다
+# → paper-v3-5 에서 yfinance 로 교체. 컬럼명·단위(비율, % 아님)는 FMP 시절과 동일하게 맞춘다.
+_INFO_FIELDS = {
+    "pe": "trailingPE",
+    "ps": "priceToSalesTrailing12Months",
+    "net_margin": "profitMargins",
+    "div_yield": "trailingAnnualDividendYield",   # 비율. info "dividendYield" 는 % 단위라 쓰지 않음
+    "market_cap": "marketCap",
+    "roe": "returnOnEquity",
 }
 
 
+def _ttm(df, row):
+    """분기 재무표 row 의 최근 4분기 합 — 4개 미만·비유한값이면 None."""
+    if df is None or row not in df.index:
+        return None
+    vals = [float(v) for v in df.loc[row].sort_index(ascending=False).iloc[:4]]
+    return sum(vals) if len(vals) == 4 and all(np.isfinite(vals)) else None
+
+
+def _latest(df, row):
+    if df is None or row not in df.index:
+        return None
+    s = pd.to_numeric(df.loc[row], errors="coerce").sort_index(ascending=False).dropna()
+    return float(s.iloc[0]) if len(s) else None
+
+
+def _yf_row(tk) -> dict:
+    """yfinance Ticker → snapshot 1행. info 실패는 예외(호출측이 missing 처리), 재무표 실패는 해당 필드 None."""
+    info = tk.info or {}
+    row = {k: info.get(f) for k, f in _INFO_FIELDS.items()}
+    de = info.get("debtToEquity")                     # yfinance 는 % (29.1 = 0.291)
+    row["debt_equity"] = de / 100.0 if isinstance(de, (int, float)) else None
+    eps, px = info.get("trailingEps"), info.get("currentPrice") or info.get("regularMarketPrice")
+    row["earnings_yield"] = eps / px if isinstance(eps, (int, float)) and px else None   # 적자도 음수로 보존
+    mc = row["market_cap"]
+    row["pb"] = row["fcf_yield"] = row["roic"] = None
+    try:
+        # FCF = 최근 4분기 Free Cash Flow 합(FMP 정의와 일치, MSFT 실측). info "freeCashflow" 는 다른 정의.
+        fcf = _ttm(tk.quarterly_cashflow, "Free Cash Flow")
+        row["fcf_yield"] = fcf / mc if fcf is not None and mc else None
+    except Exception as e:
+        _log.warning("FCF 스킵 %s: %s", tk.ticker, e)
+    try:
+        bs = tk.quarterly_balance_sheet
+        # P/B 는 자기자본으로 직접 — info priceToBook 은 BRK-B 에서 A주 기준(0.001)으로 깨진다.
+        eq = _latest(bs, "Stockholders Equity")
+        row["pb"] = mc / eq if mc and eq else None   # eq<0 → pb<0 → quality_value_score 가 측정불가 처리
+        # ROIC = EBIT(TTM)×(1−세율) / Invested Capital. FMP 정의와 수준이 달라(MSFT .28 vs .21) 풀 내 z 로만 쓴다.
+        inc = tk.quarterly_income_stmt
+        ebit, tax, ic = _ttm(inc, "EBIT"), _latest(inc, "Tax Rate For Calcs"), _latest(bs, "Invested Capital")
+        if ebit is not None and tax is not None and ic and ic > 0:
+            row["roic"] = ebit * (1.0 - tax) / ic
+    except Exception as e:
+        _log.warning("재무표 스킵 %s: %s", tk.ticker, e)
+    return row
+
+
 def snapshot(tickers, fmp=None):
-    """현재 펀더멘털 스냅샷 DataFrame (라이브 품질/가치 필터용)."""
-    fmp = fmp or FMP()
+    """현재 펀더멘털 스냅샷 DataFrame (라이브 품질/가치 필터용) — yfinance.
+
+    fmp 인자는 호출측·테스트 몽키패치 시그니처 호환용으로만 남긴다(미사용).
+    """
+    from data import yf   # data 가 CA 번들 env 를 잡은 뒤 import 한 yfinance(한글 경로 error 77 회피)
     rows = {}
     for t in tickers:
         try:
-            rt, km = fmp.ratios_ttm(t), fmp.key_metrics_ttm(t)
+            rows[t] = _yf_row(yf.Ticker(t))
         except Exception as e:
-            _log.warning("스킵 %s: %s", t, _safe_err(e))
-            continue
-        rows[t] = {name: (rt if src == "ratios" else km).get(field)
-                   for name, (src, field) in SNAPSHOT_FIELDS.items()}
+            _log.warning("스킵 %s: %s", t, e)
     return pd.DataFrame(rows).T
 
 
@@ -303,10 +346,9 @@ def snapshot_and_screen(tickers, fmp=None, core_fields=("pe", "net_margin"), scr
     buffett/wood) 공용 — canslim 은 FMP 미사용이라 screen_degraded_flag 만 별도 재사용.
 
     정리 2단계: 전 필드 결측 행(데이터 갭) dropna → core_fields 전부결측 행 dropna. 후자는
-    ratios_ttm 엔드포인트만 실패(key_metrics_ttm 은 성공)해도 ratios 소스 필드(pe/ps/net_margin/
-    div_yield 등)가 함께 NaN 이 되는데 dropna(how="all")은 안 잡음 — pe/net_margin(둘 다 ratios
-    소스) 이 전부 NaN 이면 그 행 전체를 결측 취급해 missing 강등(스크린 무탈락 통과·하위 fillna
-    로 다른 값이 위장하는 것 차단).
+    info 가 부분만 차서(시총·재무표 필드만 있고 pe/net_margin 없음) dropna(how="all")을 통과하는
+    행이 있다 — pe/net_margin 이 전부 NaN 이면 그 행 전체를 결측 취급해 missing 강등(스크린 무탈락
+    통과·하위 fillna 로 다른 값이 위장하는 것 차단). FMP 시절엔 ratios-ttm 단독 실패가 같은 형태였다.
 
     screen_kwargs=None(기본) → 하드스크린 생략(wood — 가치 스크린 없음, 적자 혁신주 허용).
     반환: (snap, passed, fails, missing, screen_degraded). screen_kwargs 없으면 passed=None, fails={}.

@@ -37,7 +37,8 @@ python_files = ["test_suites.py"]   # tests_stage*.py 는 main()을 통해서만
 [tool.setuptools]
 py-modules = ["run_live", "live_engine", "live_select", "live_risk", "live_rebalance",
               "live_demo", "live_filter_demo", "scheduler", "notify", "data", "universe",
-              "calendar_util", "paths", "fmp_client", "fmp_factors",
+              "calendar_util", "paths", "fmp_client", "fmp_factors", "personas",
+              "experiment", "paper_market", "paper_workflow", "paper_observation", "paper_comparison",
               "backtest", "backtest_portfolio", "backtest_risk", "sweep", "walkforward", "eval_factor"]
 
 [tool.setuptools.packages.find]

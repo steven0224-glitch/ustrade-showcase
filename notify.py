@@ -88,7 +88,7 @@ def notify(message: str, level: str = "info", stamp: str = ""):
             _log.info(line + " (NOTIFY_OFF — 채널 미전송, 로그만)")
         except Exception:
             pass
-        return
+        return False
     sent = []
     if _telegram(line):
         sent.append("tg")
@@ -112,3 +112,4 @@ def notify(message: str, level: str = "info", stamp: str = ""):
         _log.log(lvl, line + chan)
     except Exception:
         pass
+    return bool(sent)

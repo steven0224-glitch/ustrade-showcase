@@ -22,6 +22,8 @@
 param(
   [string]$ProjRoot    = (Split-Path $PSScriptRoot -Parent),   # 기본 = 이 스크립트의 상위(= 레포 루트)
   [int]   $Port        = 8765,
+  [string]$DataHome    = 'C:\ustrade-data',
+  [string]$CacheHome   = 'C:\ustrade-data',
   [string]$TailnetCidr = "100.64.0.0/10"   # Tailscale CGNAT 대역(모든 tailnet 피어 포함)
 )
 $ErrorActionPreference = "Stop"
@@ -48,7 +50,7 @@ Write-Host "방화벽: inbound TCP $Port 허용 = $TailnetCidr (tailnet) 만. �
 # 2) 부팅 자동구동 태스크 — server.py (0.0.0.0 바인딩, 무제한 실행, 크래시 시 재시작).
 #    control(run/halt/resume) 은 DASH_TOKEN 미설정 → 읽기전용. DASH_SITE_PASS 는 머신 env 로 상속.
 #    USTRADE_PERSONA_HOMES(setup_paper_tasks 가 설정한 머신 env)도 상속 → 모의거래 탭이 3 페르소나 읽음.
-$inner = "`$env:DASH_HOST='0.0.0.0';`$env:DASH_PORT='$Port'; Set-Location '$ProjRoot'; & '$py' dashboard\server.py"
+$inner = "`$env:DASH_HOST='0.0.0.0';`$env:DASH_PORT='$Port'; `$env:USTRADE_HOME='$DataHome'; `$env:USTRADE_CACHE_HOME='$CacheHome'; Set-Location '$ProjRoot'; & '$py' dashboard\server.py; exit `$LASTEXITCODE"
 $act = New-ScheduledTaskAction -Execute "powershell.exe" `
         -Argument "-NonInteractive -WindowStyle Hidden -Command `"$inner`""
 $trg = New-ScheduledTaskTrigger -AtStartup

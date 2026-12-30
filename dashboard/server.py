@@ -37,9 +37,12 @@ from fastapi.staticfiles import StaticFiles                  # noqa: E402
 from starlette.responses import PlainTextResponse            # noqa: E402
 
 import build_data                                            # noqa: E402
+import operations                                            # noqa: E402
 from logsetup import get_logger                              # noqa: E402
 
 _log = get_logger("dashboard")
+_STARTED_AT = operations.datetime.now(operations.timezone.utc).isoformat()
+_STARTUP_COMMIT = operations.git_commit(ROOT, "HEAD")
 DASH_TOKEN = os.environ.get("DASH_TOKEN")        # control(매매·정지) 활성 토큰
 DASH_SITE_PASS = os.environ.get("DASH_SITE_PASS")  # 설정 시 전 사이트 접근 차단(외부 노출용)
 _TICKER_RE = re.compile(r"^[A-Za-z0-9.\-]{1,12}$")   # 티커 화이트리스트(경로순회·glob 인젝션 차단)
@@ -53,7 +56,7 @@ def _ct_eq(a, b) -> bool:
 app = FastAPI(title="ustrade dashboard")
 
 
-_READ_DATA_PATHS = ("/api/dashboard", "/api/symbol", "/api/translate")  # 계좌·시세 데이터 반환 read 엔드포인트
+_READ_DATA_PATHS = ("/api/dashboard", "/api/operations", "/api/symbol", "/api/translate")  # 계좌·시세 데이터 반환 read 엔드포인트
 
 
 def _site_pass_ok(request: Request) -> bool:
@@ -109,30 +112,54 @@ _cache_lock = threading.Lock()   # 콜드/만료 시 동시요청이 build() 중
 _CACHE_TTL = 60.0
 
 
-def get_dashboard(force=False):
+def _refresh_in_background():
+    """stale-while-revalidate — 만료된 캐시는 즉시 돌려주고 재생성은 뒤에서 1회만. build() 가 VM 에서
+    45~70초(yfinance 스캐너 갱신)라, 요청 스레드에서 돌리면 60초 TTL 뒤 첫 요청마다 폰이 1분을 기다렸다."""
+    if not _cache_lock.acquire(blocking=False):
+        return                                   # 이미 재생성 중
+    try:
+        get_dashboard(force=True, _locked=True)
+    except Exception:
+        pass
+    finally:
+        _cache_lock.release()
+
+
+def get_dashboard(force=False, _locked=False):
+    if _locked:
+        return _build_into_cache(force)
     now = time.monotonic()
-    if not force and _cache["data"] is not None and now - _cache["t"] < _CACHE_TTL:
-        return _cache["data"]
+    if _cache["data"] is not None:
+        if force or now - _cache["t"] >= _CACHE_TTL:
+            threading.Thread(target=_refresh_in_background, daemon=True).start()
+        return _cache["data"]                    # 신선하든 만료됐든 즉시 응답(만료분은 뒤에서 갱신)
     with _cache_lock:
-        # 락 대기 중 다른 요청이 이미 빌드했으면 그 결과 재사용(double-checked) — 중복 build 방지
-        now = time.monotonic()
-        if not force and _cache["data"] is not None and now - _cache["t"] < _CACHE_TTL:
-            return _cache["data"]
-        try:
-            data = build_data.build()
-        except Exception as e:
-            # build 실패 시 폰에 빈 화면 대신: 마지막 성공 스냅샷을 stale 플래그와 함께 폴백, 없으면 503.
-            _log.error("[dashboard] build 실패: %s", e)
-            if _cache["data"] is not None:
-                stale = dict(_cache["data"])
-                meta = dict(stale.get("meta") or {})
-                meta["stale"] = True
-                meta["stale_reason"] = f"데이터 생성 실패 — 마지막 성공본 표시 ({type(e).__name__})"
-                stale["meta"] = meta
-                return stale
-            raise HTTPException(503, f"데이터 생성 실패: {e}")
-        _cache["data"], _cache["t"] = data, now
+        result = _build_into_cache(False, offline=True)
+    threading.Thread(target=_refresh_in_background, daemon=True).start()
+    return result
+
+
+def _build_into_cache(force, offline=False):
+    # 락 대기 중 다른 요청이 이미 빌드했으면 그 결과 재사용(double-checked) — 중복 build 방지
+    if not force and _cache["data"] is not None and time.monotonic() - _cache["t"] < _CACHE_TTL:
         return _cache["data"]
+    try:
+        data = build_data.build(offline=offline)
+        data.setdefault("meta", {})["refresh_pending"] = offline
+    except Exception as e:
+        # build 실패 시 폰에 빈 화면 대신: 마지막 성공 스냅샷을 stale 플래그와 함께 폴백, 없으면 503.
+        _log.error("[dashboard] build 실패: %s", e)
+        if _cache["data"] is not None:
+            stale = dict(_cache["data"])
+            meta = dict(stale.get("meta") or {})
+            meta["stale"] = True
+            meta["stale_reason"] = f"데이터 생성 실패 — 마지막 성공본 표시 ({type(e).__name__})"
+            stale["meta"] = meta
+            return stale
+        raise HTTPException(503, f"데이터 생성 실패: {e}")
+    # TTL 기준은 build *완료* 시각 — 시작 시각으로 찍으면 build(≈70초) > TTL(60초)이라 매 요청이 재생성을 또 띄운다.
+    _cache["data"], _cache["t"] = data, time.monotonic()
+    return _cache["data"]
 
 
 @app.get("/api/dashboard")
@@ -159,6 +186,17 @@ def api_symbol_intra(tk: str, r: str = "1d"):
 @app.get("/api/health")
 def api_health():
     return {"ok": True, "control": bool(DASH_TOKEN)}
+
+
+@app.get("/api/operations")
+def api_operations():
+    from paths import BASE
+    from experiment import runtime_home
+    from pathlib import Path
+    homes = [("paper", BASE)] + build_data._persona_homes()
+    homes = [(name, runtime_home(Path(home), name) if runtime_home(Path(home), name).exists() else Path(home))
+             for name, home in homes]
+    return operations.snapshot(ROOT, BASE, homes, _STARTED_AT, _STARTUP_COMMIT)
 
 
 # ───────── 뉴스 번역 프록시 (무키) ─────────
@@ -285,7 +323,11 @@ def api_halt(x_dash_token: str = Header(default=None)):
     (STATE_DIR / "HALT").write_text("dashboard manual halt", encoding="utf-8")
     # 페르소나 계열(각자 USTRADE_HOME=persona_home, buffett/wood/oneil/livermore)은 계정 스코프
     # STATE_DIR 밖이라 위 쓰기가 안 닿는다 — persona_homes() 순회로 대칭 배선(계정 스코프 쓰기는 불변).
-    for _home in persona_homes():
+    from experiment import runtime_home
+    _registered = list(persona_homes())
+    _active = [runtime_home(h) for h in _registered if runtime_home(h).exists()]
+    _active += [runtime_home(STATE_DIR.parent)] if runtime_home(STATE_DIR.parent).exists() else []
+    for _home in _registered + _active:
         _pd = _home / "state"
         _pd.mkdir(parents=True, exist_ok=True)
         (_pd / "HALT").write_text("dashboard manual halt", encoding="utf-8")
@@ -310,7 +352,11 @@ def api_resume(body: dict = Body(default={}), x_dash_token: str = Header(default
     if f.exists():
         f.unlink()
     # halt 와 대칭 — 페르소나 home 들도 순회 해제(전 home 순회 삭제, 계정 스코프 동작은 위와 불변).
-    for _home in persona_homes():
+    from experiment import runtime_home
+    _registered = list(persona_homes())
+    _active = [runtime_home(h) for h in _registered if runtime_home(h).exists()]
+    _active += [runtime_home(STATE_DIR.parent)] if runtime_home(STATE_DIR.parent).exists() else []
+    for _home in _registered + _active:
         _pf = _home / "state" / "HALT"
         if _pf.exists():
             _pf.unlink()

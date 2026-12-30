@@ -65,3 +65,51 @@ _근거: docs/paper-trading-dod.md §B-5~§B-9, research/paper_b_decision_power.
 2026-08-01 세션 결정 6건. ① §B top_n 3→5(v2.1) 채택·집행 — UsPaperLive 태스크 인자 갱신, schtasks /query /xml 독립 재조회로 --top-n 5 영속 확인. ② buffett_v2(ROIC·섹터중립) A/B 12주 병행(2026-08-04~10-27) — NAV·MDD·회전율·선정품질 4지표 중 3지표 우세 쪽 채택, 패자 삭제, 동률이면 v1 존치. ③ wood 배당 스크린을 z 연속페널티에서 1.5% 이진 게이트로 교체(토큰배당 성장주 구제, 임계 상태전환 0회 확인). ④ A12(일1런이 장중 취득 포지션을 되돌리는 간섭) — 거래 로직은 불변, 빈도·규모부터 계측 후 재론의. ⑤ swing(livermore_swing)·대조군(*_ctl) 관찰 유지 — 실험 기대치를 'EOD 짝판정'에서 '룰 행동 관찰'로 하향. ⑥ ORB(오프닝레인지) 백테스트는 스킵 — paper 실측(livermore 계열)으로 대체.
 
 _근거: 2026-08-01 사용자 세션 결정_
+
+### 2026-10-06 [rejected]
+
+chartist/chartist_ctl 장중 진입 0건(09-22~10-05 전 세션, 그 이전 112세션도 0). 룰 리플레이는 주 19~23건 진입인데 실배선은 0 — IntradayTrader._reconcile_ctx_state 가 flat 이면 ctx state 를 매 바 clear 해 chartist 의 armed(돌파→되돌림 대기) 가 1바 만에 무장해제됨. lock_all=True(v3) 이후 모든 바가 이 경로
+
+_근거: 2026-10-06 live-path 리플레이 7일×16종목: 수정 전 0 / 후 17 체결, paper-v3-2 브랜치_
+
+**규칙: 룰 리플레이(research/*_replay.py)는 룰 함수만 검증한다. 진입 0 진단은 반드시 IntradayTrader.sample() 실경로로 재생해 룰 단독 결과와 대조할 것 — 둘이 다르면 원인은 룰이 아니라 배선(reconcile·락·가드)**
+
+### 2026-10-12 [corrected]
+
+buffett_v2 A/B 판정창 2026-08-04~10-27 을 2026-10-12~2027-01-04 로 재설정(사용자 결정 2026-10-12). 최초 창은 FMP 무료 플랜 402(심볼 제한)로 두 arm 펀더 20/20 결측 → 공통 28세션 최종 선정 28/28 동일이라 A/B 가 성립하지 않았다. 펀더 채점은 paper-v3-5(yfinance, 4df2c3a)부터 처음 작동.
+
+_근거: VM runs.jsonl 집계 2026-10-12 · HOUSE.md §7 buffett A/B_
+
+**규칙: A/B 판정 전 두 arm 선정이 실제로 다른 세션 수를 센다 — 0 이면 그 구간은 판정 표본에서 제외**
+
+### 2026-10-12 [corrected]
+
+canslim A/B(canslim_rdcf vs oneil_daily) 판정창을 2026-08-14 개시 12주 → 2026-10-12~2027-01-04 로 재설정(사용자 결정 2026-10-12). 최초 창은 FMP 402 로 역DCF 틸트가 31세션 감점 0회 = canslim 과 동일 선정. 틸트는 paper-v3-4(94697b9, yfinance)부터 처음 작동, 현재 장부는 paper-v3-5.
+
+_근거: HOUSE.md §7 canslim A/B · lessons 2026-10-12-fmp-free-plan-402_
+
+**규칙: 오버레이 A/B 판정창은 오버레이가 처음 실제로 점수를 바꾼 세션부터 센다**
+
+### 2026-10-29 [confirmed]
+
+opus 페르소나(Claude Opus 5.5 판단형) 설계 결정 — 모델은 종목·상대비중만, 사이징·레짐·킬스위치는 코드. 호출 실패·거절·파싱 실패·월 예산 캡 소진은 모멘텀 등으로 폴백하지 않고 빈 weights=skip(보유 유지). 모델 응답 원문·토큰·USD·패킷을 decisions/*.json 에 저널. 루트 *.py 추가라 전 장부 범프(paper-v3-8) 불가피 — v3-7 1세션 직후라 손실 최소 시점에 집행.
+
+_근거: 2026-10-29 사용자 세션 결정, live_select_opus.py, tests/tests_opus.py 23/23_
+
+**규칙: LLM 선정 엔진은 실패 시 다른 엔진으로 무성 폴백 금지 — 폴백하면 성과가 어느 두뇌 것인지 분리 불가. 새 페르소나 추가는 루트 *.py 를 건드리므로 범프 시점(직전 범프 직후)을 골라 집행한다**
+
+### 2026-10-29 [confirmed]
+
+opus 페르소나 v3-9 확장 설계 — 패킷에 차트(수치+PNG 비전)·뉴스(Google News RSS)·실적일·거시 추가, 장중 깨우기 2회(10:30·15:30 ET)에 pool 내 신규진입까지 허용(사용자 결정). 장중 주문도 IntradayGuard+GuardedBroker 경유, 1분봉 룰 루프와 분리(meta.intraday 미설정 → health 5분 신선도 감시 비대상). opus 코드는 llm/ 로 분리해 llm_identity 해시를 opus manifest 에만 기록 — opus 반복 개선이 다른 12장부를 리셋하지 않게.
+
+_근거: 2026-10-29 사용자 세션, llm/*.py, tests/tests_opus.py 45/45_
+
+**규칙: 자주 바뀔 전략 코드는 공유 해시 집합 밖 디렉토리에 두고 그 페르소나 manifest 에만 별도 해시를 넣는다 — 한 페르소나 개선 때문에 전 장부를 리셋하지 않기 위해**
+
+### 2026-10-29 [corrected]
+
+v3-9 의 opus 격리 설계(llm/ 해시를 opus manifest 에만 기록)는 해시가 바뀌면 manifest 검사가 거부해 opus 가 매 틱 error 로 '정지' 하는 구조였다 — 의도한 '리셋' 이 아님. v3-10 에서 experiment.version(persona) 가 llm 페르소나에 -llm<해시8> 접미를 붙여 폴더 자체가 갈리게 수정.
+
+_근거: 2026-10-29 설계 재검토, experiment.py version()/runtime_home(), tests_opus 59/59_
+
+**규칙: '한 페르소나만 리셋' 은 검사 거부로 구현하지 말고 실험 폴더(버전 문자열)를 페르소나별로 갈라서 구현한다 — 거부는 정지이지 리셋이 아니다**

@@ -735,11 +735,11 @@
     <section class="page" data-page="paper">
       <div class="apphead"><div><h1>Paper Trading</h1><p class="tag">Paper 페르소나 경쟁 — 실거래 아님</p></div></div>
       <div id="paper-empty" style="display:none">
-        <div class="card pad blk"><div style="text-align:center;color:var(--ink-3);font-size:var(--f13);padding:24px 0">모의거래 페르소나 기록 없음 — VM 에서 setup_paper_tasks.ps1 실행 후 표시됩니다</div></div>
+        <div class="card pad blk"><div style="text-align:center;color:var(--ink-3);font-size:var(--f13);padding:24px 0">표시할 성과 기록이 없습니다. 상단에서 계좌 등록과 첫 평가 대기 상태를 확인하세요.</div></div>
       </div>
       <!-- 개요: 페르소나 비교 카드 -->
       <div id="paper-overview" style="display:none">
-        <div class="paper-note">🧪 같은 자본·기간, 다른 투자철학 페르소나들의 모의 경쟁(⚡장중 = 실시간 호가로 장중 진입·청산). 실제 체결·자금 아님. 카드를 탭하면 상세.</div>
+        <div class="paper-note">🧪 페르소나별 모의 실험. 시작일·집행 조건이 다를 수 있습니다. 공통 기간과 짝 비교 자격을 확인하세요. 실제 체결·자금 아님. 카드를 탭하면 상세.</div>
         <div class="sec"><div><h2>Persona Leaderboard</h2><p>수익률 순위 · 탭하면 상세</p></div></div>
         <div id="persona-cards"></div>
         <div class="sec"><div><h2>Return Curves</h2><p>시드 대비 % · 회색 점선 = SPY</p></div></div>
@@ -904,9 +904,9 @@
   // ============ 공용 렌더 조각 (실거래·모의거래 공유) ============
   function feesHTML(fe){
     if(!fe) return empty("수수료 데이터 없음");
-    const fcell=(cls,k,v,n)=>`<div class="fee ${cls}"><div class="fk">${k}</div><div class="fv">${usd2(v)}</div><div class="fs">${n}건 체결</div></div>`;
+    const fcell=(cls,k,v,n)=>`<div class="fee ${cls}"><div class="fk">${k}</div><div class="fv">${v==null?"미확인":usd2(v)}</div><div class="fs">${n}건 기록</div></div>`;
     return `<div class="fees3">${fcell("","오늘",fe.today,fe.today_n)}${fcell("","이번 달",fe.month,fe.month_n)}${fcell("tot","전체 누적",fe.total,fe.total_n)}</div>`
-      + (fe.est?`<div class="fee-note">체결가 × 수량 × 브로커 수수료율(toss 0.1% · paper 0.1% 토스패리티) · $10 이하 무료 · 환전 스프레드 별도</div>`:"");
+      + (fe.complete===false?`<div class="fee-note">수수료 미기록 ${fe.missing.total}건 · 확인된 합계 ${usd2(fe.known_total)} · 전체 비용 판정 불가</div>`:"");
   }
   // 간략히 보기 — 긴 리스트(체결·저널)를 접힘 상태에서 '높이 제한 스크롤 박스'로. 전체 행을 담되
   // 페이지는 안 길어지고, 박스 안에서 스크롤로 나머지 확인. '펼치기' 로 페이지 흐름 전체 표시.
@@ -1199,7 +1199,7 @@
       const dd=c.dates||[], rv=c.ret||[], pts=[];
       if(dd.length && rv.length && slotOf[dd[0]]!=null) pts.push([slotOf[dd[0]]-1, 0]);   // 시드 기준선 0%
       dd.forEach((d,j)=>{ if(rv[j]!=null && slotOf[d]!=null) pts.push([slotOf[d], rv[j]]); });
-      return {color:DCOL[ci%DCOL.length], pts};
+      return {color:DCOL[ci%DCOL.length], pts, dash:!!c.backtest};   // 백테스트(재생) 시리즈는 점선
     }).filter(s=>s.pts.length);
     const ys = series.flatMap(s=>s.pts.map(pt=>pt[1])).concat(0, spyC?(spyC.ret||[]):[]);
     const mn=Math.min(...ys), mx=Math.max(...ys), rng=(mx-mn)||1;
@@ -1210,7 +1210,7 @@
       const last = P[P.length-1];
       const dot = `<circle cx="${last[0]}" cy="${last[1]}" r="2.4" fill="${s.color}"/>`;
       const d = smooth(P);
-      return (d?`<path d="${d}" fill="none" stroke="${s.color}" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" opacity="0.95"/>`:"") + dot;
+      return (d?`<path d="${d}" fill="none" stroke="${s.color}" stroke-width="1.8"${s.dash?' stroke-dasharray="4 3"':''} stroke-linejoin="round" stroke-linecap="round" opacity="${s.dash?0.8:0.95}"/>`:"") + dot;
     }).join("");
     const ds = [null, ...allDates];
     const ticks = axisTicks(ds);
@@ -1227,7 +1227,7 @@
       if(P.length>=2) spyLine=`<path d="${smooth(P)}" fill="none" stroke="#9aa2ad" stroke-width="1.4" stroke-dasharray="4 3" opacity="0.9"/>`;
     }
     const legend = curves.map((c,i)=>`<span style="display:inline-flex;align-items:center;gap:4px;font-size:var(--f11);color:var(--ink-2);margin-right:12px;margin-bottom:2px">
-      <i style="width:9px;height:9px;border-radius:50%;background:${DCOL[i%DCOL.length]};display:inline-block"></i>${PERSONA_ICON[c.name]||"🧪"} ${c.name}</span>`).join("")
+      <i style="width:9px;height:9px;border-radius:50%;background:${DCOL[i%DCOL.length]};display:inline-block${c.backtest?';opacity:.55;border:1px dashed #fff':''}"></i>${PERSONA_ICON[c.name]||"🧪"} ${c.backtest?c.label:c.name}</span>`).join("")
       + (spyLine?`<span style="display:inline-flex;align-items:center;gap:4px;font-size:var(--f11);color:var(--ink-2);margin-right:12px;margin-bottom:2px"><i style="width:12px;height:0;border-top:2px dashed #9aa2ad;display:inline-block"></i>SPY</span>`:"");
     const GCOLS = "minmax(0,1fr) 50px 42px 46px 46px 32px";
     const tbl = stats.map(s=>{
@@ -1264,7 +1264,7 @@
   // 실현손익 통계 그리드(D.paper.stats) — 승률/PF/기대값/평균익·손/연속손실
   function personaStatsGrid(name){
     const st=((D&&D.paper&&D.paper.stats)||[]).find(v=>v.name===name);
-    if(!st || !st.n_trades) return empty("청산 트레이드 없음 — 실현 손익 생기면 집계");
+    if(!st || !st.n_trades) return empty("청산 트레이드 없음 · MDD " + (st ? st.mdd + "%" : "미관측"));
     const pf = st.profit_factor==null ? "∞" : st.profit_factor;
     const cells=[["승률",st.win_rate+"%"],["Profit Factor",pf],["기대값/거래",usd2(st.expectancy)],
                  ["평균 익절",usd2(st.avg_win)],["평균 손절",usd2(st.avg_loss)],["최대 연속손실",st.max_consec_losses+"회"]];
@@ -1489,7 +1489,7 @@
     $("desk-badges").innerHTML =
       `<span class="srcpill ${isLive?'live':'sim'}"><span class="d"></span>${d.meta.source_label||'—'}</span>`
       + `<span class="livetag ${d.meta.live_index?'on':'off'}">지수 ${d.meta.live_index?'LIVE':'내부'}</span>`
-      + `<span class="livetag ${d.meta.live_news?'on':'off'}">뉴스 ${d.meta.live_news?'LIVE':'샘플'}</span>`
+      + `<span class="livetag ${d.meta.live_news?'on':'off'}">뉴스 ${d.meta.live_news?'LIVE':'미수신'}</span>`
       + wb;
 
     // stats
@@ -1501,7 +1501,7 @@
       layers:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/></svg>',
     };
     $("stats").innerHTML = [
-      {t:"ic-b", ic:IC.wallet,      k:"총 평가",   v:usd0(s.total),                 sub:isLive?"실 계좌 평가":"시뮬 잔고"},
+      {t:"ic-b", ic:IC.wallet,      k:"총 평가",   v:usd0(s.total),                 sub:isLive?(d.meta.source_label||"계좌 평가"):"시뮬 잔고"},
       {t:(s.pnl>=0?"ic-r":"ic-b"), ic:ar(s.pnl), k:"평가손익", v:(s.pnl>=0?"+":"")+usd0(s.pnl), cls:sgn(s.pnl),
         chip:`<span class="chip ${sgn(s.pnl)}">${ar(s.pnl)}${pc(s.pnlpct)}</span>`},
       {t:"ic-g", ic:IC.cash,        k:"예수금",     v:usd0(s.cash),                  sub:"미투자 현금"},
@@ -1581,7 +1581,7 @@
       <div class="body"><div class="meta"><span class="badge ${n.cls}">${n.cat}</span><span class="sc">${n.sc}</span></div>
       <div class="ht">${esc(n.ht)}</div><div class="sn">${esc(n.sn)}</div></div>
       <div class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg></div></div>`).join("") || empty("뉴스 없음");
-    setTag("news-tag", d.meta.live_news, "LIVE", "샘플");
+    setTag("news-tag", d.meta.live_news, "LIVE", "미수신");
 
     // ai
     $("ai").innerHTML = d.ai.map(a=>{
@@ -2039,5 +2039,7 @@
   // PWA 서비스워커 — 오프라인/터널 끊김에서 앱 셸 로드(localhost·https 보안컨텍스트서만 등록)
   if("serviceWorker" in navigator){ navigator.serviceWorker.register("sw.js").catch(()=>{}); }
 </script>
+<link rel="stylesheet" href="/paper-integrity.css?v=20261028-wide2" />
+<script src="/paper-integrity.js?v=20260909-initial" defer></script>
 </body>
 </html>

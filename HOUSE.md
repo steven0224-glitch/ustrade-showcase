@@ -10,6 +10,87 @@
 
 ---
 
+> **2026-11-19 `paper-v3-12` 범프(사용자 승인)**: 11-18 장중 yfinance 1분봉 전 종목 정체(ET 10:51~마감)로 장중 평가가
+> 5시간 invalid. 평가(mark) 전용으로 분봉 실패 시 토스 스팟 폴백(`source=toss_spot_fallback`), 체결 180초는 불변.
+> 개장 첫 1분 집행 시도(`run_error`)도 queued 로. 전 장부 `experiments/paper-v3-12` 새 T0, `paper-v3-11`(11-17~11-18) 보존.
+> 상세 [paper-v3-12-update.md](docs/paper-v3-12-update.md).
+
+> **2026-10-29 `paper-v3-10` 범프(설계 결함 수정 + opus 패킷 보강)**: ① v3-9 의 "llm/ 해시를 opus manifest 에만 기록" 은
+> 해시가 바뀌면 manifest 검사가 **거부**돼 opus 가 매 틱 error 로 멈추는 구조였다(리셋이 아니라 정지). 수정:
+> `experiment.version(persona)` 가 `"llm": True` 페르소나에 `-llm<llm해시8>` 접미를 붙여 **opus 만 자동으로 새 폴더**
+> (`experiments/paper-v3-10-llm<8hex>`)에서 시작, 다른 12장부는 `experiments/paper-v3-10`. `runtime_home(home, persona)` 는
+> 이름 미지정 시 폴더명 `ustrade-paper-<name>` 에서 유추(대시보드·paper_nav). 이후 llm/ 변경은 범프 없이 opus 만 리셋.
+> ② 패킷에 **market_stage**(SPY·QQQ 분산일 d5/d15/d25·NORMAL~SEVERE, O'Neil 조정→랠리→FTD 상태기계, 유니버스 20/50/200MA
+> 위 비율·52주 신고/신저가 비율, 방어 vs 경기 섹터 1m) — 프로젝트 스킬 `ibd-distribution-day-monitor`·
+> `follow-through-day-bottom-signal`·`market-top-detector` 계산식 이식. 방법론 강제 아님(자율 판단 유지, 사용자 결정).
+> ③ 뉴스에서 **애널리스트 등급·목표가 헤드라인 제거**(Fin-Bias arXiv 2605.09106: 컨텍스트에 등급 있으면 ~95% 동조) + 포털
+> 잡음 제목 제거. ④ 스키마에 pool 전원 `scores`(사후 rank IC)·픽 `tag`(enum)·`exposure_intent` 추가 — 12주 평가용, 거래 미사용.
+> 상세 [paper-v3-10-update.md](docs/paper-v3-10-update.md).
+> **2026-12-28 opus 레짐 게이트 + Opus 5.6(사용자 승인, llm/ 만 → opus 만 리셋)**: ① 장중 깨우기가 일1런 레짐 OFF(전량 현금)를
+> 보지 않아 모델이 빈 비중을 '미체결'로 읽고 되사던 결함 수정 — `risk.regime` 을 장중 패킷에 넣고 OFF 면 BUY 차단(청산·축소는 허용,
+> `llm/intraday.plan_actions`). v3-12 직전 장부(`-llma0c0c2f4`)에는 이 왕복 45건이 섞여 있다. ② 모델 `claude-opus-5-5` →
+> `claude-opus-5-6`(요율 동일, effort high 유지, 폴백 없음). 새 장부는 이전 opus 성과와 이어 붙이지 않는다.
+> **2026-10-29 opus 현금 권한(사용자 결정, llm/ 만 → opus 만 리셋)**: `exposure_intent`(0.30~1.00, 경계로 절단) 를 정규화·캡 후 비중에
+> 곱한다 — 모델이 주식 총노출을 정하고 나머지는 현금. 최종 노출 = exposure × vol-target 스케일. 하한 0.30 은 롱온리 정체성 유지(전량
+> 현금은 레짐 게이트 몫), 상한 1.00 은 무레버리지. `llm/daily.EXPOSURE_MIN/MAX`.
+
+> **2026-10-29 `paper-v3-9` 범프(사용자 승인, v3-8 당일)**: opus 확장 — ① 일1런 패킷에 **차트(수치 + 120세션 일봉 PNG,
+> Opus 비전)·뉴스(Google News RSS 3일)·실적일(yfinance calendar, D-3 신규진입 금지 규칙)·거시(지수·VIX·10Y·달러·유가·금·
+> 신용·섹터 ETF 11종)** 추가, prev_weights 는 직전 결정이 아니라 **실제 책 보유**(`paper_workflow.book_weights`).
+> ② **장중 깨우기 2회(10:30·15:30 ET)** — `run_opus_intraday.py` → `llm/intraday.py`: 보유 TRIM/EXIT·추가·**pool 30 내
+> 신규 진입** 허용, IntradayGuard(6건/일·일중손실 5%·단일 40%·min-hold 15분) → GuardedBroker(킬스위치) 경유,
+> `intraday.jsonl` 저널(일일 리밸런스 보류 규칙 공통), 세션·슬롯당 멱등. VM 태스크 `ustrade-opus-{1030,1530}`
+> (`tools/setup_opus_intraday.ps1`, UTC 트리거 + 파이썬 ET 대기 = DST 안전). ③ **opus 코드를 `llm/` 로 분리** —
+> `experiment.llm_identity()` 가 llm/**/*.py 를 따로 해시해 `"llm": True` 페르소나 manifest 에만 기록. 이후 opus 변경은
+> opus 장부만 리셋, 다른 12장부 불변. 루트 `live_select_opus.py`·`run_opus_intraday.py` 는 얇은 진입점. 비용 ≈ 일1런
+> $0.11~0.15 + 장중 2×$0.06 → 월 ≈ $6, 캡 $80 공유. 의존성 `matplotlib==3.10.9`(VM). 상세
+> [paper-v3-9-update.md](docs/paper-v3-9-update.md).
+
+> **2026-10-29 `paper-v3-8` 범프(사용자 승인)**: 페르소나 **`opus`(클로드 Opus 판단형)** 신설 — Claude Opus 5.5
+> (`claude-opus-5-5`)가 모멘텀 pool 30 ∪ 직전 보유의 가격·펀더 패킷을 읽고 종목·비중을 JSON 스키마로 결정
+> (`live_select_opus.py`). 모델은 선정만 — vol-target 0.20·SPY 200MA 레짐·킬스위치·GuardedBroker 는 다른 엔진과 동일.
+> 호출 실패·거절·파싱 실패·월 예산($80, `USTRADE_OPUS_MONTHLY_USD`) 소진은 **폴백 없이 skip(보유 유지)**. 일1런 전용(장중 없음),
+> sp500·$100k·top_n 5·fractional. 루트 `*.py` 변경(personas·live_engine·paper_workflow·experiment)이라 `code_identity()` 해시가
+> 바뀌어 전 장부 범프 — 기본 §B + 페르소나 12종 = 13개 paper 장부가 `experiments/paper-v3-8` 새 T0, `paper-v3-7`(10-28 1세션)
+> 보존. 의존성 `anthropic==1.17.0` 추가(VM Python 3.14.3 지원 확인). 배포 게이트 21→**22 스위트**(`tests_opus`).
+> API 키는 VM Machine env `ANTHROPIC_API_KEY`(git 밖) — 설정 후 Schedule 서비스 재시작 필요(§6 env 캐시).
+> 상세 [paper-v3-8-update.md](docs/paper-v3-8-update.md).
+
+> **2026-10-28 `paper-v3-7` 범프 승인**: 전체 감사 결함 수정·기록 보존·테스트/독립검수 후 배포를 사용자가 승인했다.
+> 역DCF 비유한 입력, 장중 영속 HWM/손상 상태 차단, 스윙 포지션 지문 복원, 우드 평단 5% 보호선,
+> 같은 세션 장중 체결 이후 일일 재시도 보류, 실행/데이터 품질 비교 게이트를 적용한다.
+> 기본 §B + 페르소나 11종 = 12개 paper 장부. 기존 `paper-v3-6` 및 이전 실험은 수정·소급체결하지 않고 보존한다.
+> 새 버전은 새 경로에서 $100k로 시작하며 과거 버전과 수익률을 이어 붙이지 않는다. 배포 실측은
+> [paper-v3-7-update.md](docs/paper-v3-7-update.md)에 기록한다. 아래 8월 T0/11월 종료 창은 과거 등록 이력이다.
+
+> **2026-09-09 로컬 코드 업데이트 — paper v3**: 사용자 전체 반영 지시로 체결·장부·성과 무결성을 수정하고
+> 기존 home 아래 `experiments/paper-v3`에 새 실험을 분리했다. VM 배포와 T0 개시는 아직 확인하지 않았다.
+> 새 코드의 운영 절차·정확한 경계는 [paper-v3-update.md](docs/paper-v3-update.md) 참조.
+> 아래 v2.2·기존 A/B 날짜와 관측은 이전 실험의 이력이다. 새 실험과 이어 붙여 판정하지 않는다.
+> v3 역DCF 대조군은 `oneil_daily`이며, `oneil`의 장중 혼합 NAV는 DCF 단일효과 비교에서 제외한다.
+> **2026-10-06 `paper-v3-2` 범프(사용자 승인)**: chartist `armed` 가 flat 바마다 지워져 진입 0이던 배선
+> 결함(`run_intraday._reconcile_ctx_state`)과 fleet 경보 폭주(`paper_observation`) 수정이 실험 해시 집합에
+> 있어 버전을 올렸다. 전 페르소나 장부가 `experiments/paper-v3-2`에서 새 T0 로 시작하고 `paper-v3-1`
+> 장부는 보존된다(09-09~10-05, chartist 양 arm 은 0거래). 루트 `*.py` 변경 = 범프 사유 — 해시 집합은
+> `experiment.code_identity()`.
+> **2026-10-08 `paper-v3-3` 범프(사용자 승인)**: 보유 평가용 시세 허용을 15분으로 분리(체결용 180초 유지,
+> `paper_market.RawMarket.quote(max_age)` · `paper_workflow`) — ATO·L 같은 저거래 종목의 무체결 분봉 공백이
+> 장중 내내 invalid↔recovered 경보를 냈다. fleet 경보는 같은 이상 재경보 60분 쿨다운(`paper_observation`),
+> 회복 경보는 즉시. 전 장부 `experiments/paper-v3-3` 새 T0, `paper-v3-2`(10-06~10-07) 보존.
+> **2026-10-12 `paper-v3-4` 범프(사용자 승인)**: `canslim_rdcf` 역DCF 틸트의 시총·FCF 입력을 FMP
+> `key-metrics-ttm` → yfinance 로 교체(`live_select_canslim_rdcf._mcap_fcf_ttm`). FMP 무료 플랜이 후보 21/25 에
+> 402(심볼 제한)를 줘서 틸트가 배포 이후 31세션 동안 한 번도 감점하지 않았다(§7). 전 장부
+> `experiments/paper-v3-4` 새 T0, `paper-v3-3`(10-08~10-09) 보존.
+> **2026-10-12 `paper-v3-5` 범프(사용자 승인)**: `fmp_factors.snapshot`(buffett·buffett_v2·wood·momentum 공용
+> 펀더 스냅샷)을 FMP `ratios-ttm`·`key-metrics-ttm` → yfinance 로 교체(§7). FMP 무료 플랜 심볼 제한 때문에
+> buffett·buffett_v2 는 07-21 이후 전 세션 후보 20/20 결측, wood 는 63~73% 결측이었다. 전 장부
+> `experiments/paper-v3-5` 새 T0, `paper-v3-4`(10-12) 보존.
+> **2026-10-13 `paper-v3-6` 범프(사용자 승인)**: v3-3 의 평가 시세 15분 허용이 절반만 적용돼 있었다 —
+> `paper_workflow.py` 가 `market.quote(max_age=900)` 로 통과시킨 시세를 `observe(max_age_seconds=180)` 가 다시
+> 거부했다. 10-12 buffett 27/144 · buffett_v2 21/144 평가가 L·FRT·ATO·AEE·ED 의 220~460s 시세로 invalid →
+> 장중 1시간 간격 fleet 경보. `observe` 허용을 900s 로 맞춤(체결용 180s 불변). 전 장부 `experiments/paper-v3-6`
+> 새 T0, `paper-v3-5`(10-12) 보존. §7 A/B 판정창 시작은 v3-6 첫 세션(10-13)으로 하루 밀린다 — 종료일 불변.
+
 ## 1. 현재 운용 단계 — L0 Paper 무인
 
 **T0 = 2026-08-09 재설정 (§B v2.2).** 실행이 **PC → VM** 으로 이전됐다.
@@ -27,7 +108,7 @@ fresh $100k. 12주 창 = 2026-08-09 ~ **2026-11-01**.
 A4 완료 2026-08-01 12:45~13:05 PASS. PC 북(`%LOCALAPPDATA%\ustrade`)은 동결 상태로 남아 있다.
 
 **A4 완료 (2026-08-01 12:45~13:05 PASS)** — 07-23 사용자 결정대로 대낮 통제 RTC 웨이크
-테스트(데스크탑 DESKTOP-TSEG3ND, AC) 1회 성공으로 종결, A1~A11 전원 충족
+테스트(데스크탑 <desktop>, AC) 1회 성공으로 종결, A1~A11 전원 충족
 (`docs/paper-trading-dod.md:67-72`).
 
 **T0 개시 절차 실행 완료 (2026-08-01 13:25:25, `ClaudeT0Reset` 경유)**: paper 상태 3파일 삭제 →
@@ -330,6 +411,7 @@ README 표준 **평일 06:10** (`README.md:320-323`).
 | `ustrade-paper-{buffett,wood,oneil,buffett_v2,canslim_rdcf}` | 0/8/16/24/32분 스태거(FMP 버스트 회피). **canslim_rdcf 는 2026-08-14 신설**(oneil A/B, 일1런 전용·장중 없음) | `setup_paper_tasks.ps1:51-56,101` |
 | `ustrade-intraday` | entry + ~10분 지연 | `tools/setup_intraday.ps1:69-75` |
 | `ustrade-intraday-open` | **13:30 UTC = 09:30 EDT 개장**(ORB 앵커) | `:77-85` |
+| `ustrade-opus-{1030,1530}` | **opus 장중 깨우기** — 14:00·19:00 UTC 트리거, 파이썬이 10:30·15:30 ET 까지 대기(DST 안전). 세션·슬롯당 1호출·멱등, 장외 skip. 2026-10-29 신설 | `tools/setup_opus_intraday.ps1`, `llm/intraday.py` |
 
 > ⚠️ **실측(2026-08-09, 운용 VM `Get-ScheduledTask`)**: VM(<vm-host>)에 `ustrade-*` **10종** —
 > autopull·dashboard·entry·**watch(신설)**·intraday·intraday-open·paper-{buffett,buffett_v2,oneil,wood}.
@@ -340,7 +422,7 @@ README 표준 **평일 06:10** (`README.md:320-323`).
 > **알림을 내지 않는다** — 의도된 침묵(9종 × 알림 홍수 차단). `ustrade-entry`(§B)만 2026-08-09
 > 부터 알림을 낸다. 페르소나 이상은 알림이 아니라 대시보드·저널로 봐야 한다.
 >
-> ⚠️ **실측(2026-08-28, DESKTOP-88ESLUA=노트북)**: 이 노트북에 pre-T0 페르소나 태스크
+> ⚠️ **실측(2026-08-28, <laptop>=노트북)**: 이 노트북에 pre-T0 페르소나 태스크
 > `ustrade-paper-{buffett,oneil,wood}`(SYSTEM)가 T0 마이그레이션 때 **안 꺼진 채** 07-24~08-28 VM 과
 > **병행 실행**(로컬 북 22~26런 누적). 08-09 엔 `UsPaperLive`/`UsPaperWatch` 만 Disable 했고 페르소나
 > 태스크는 누락한 것 — FMP 이중소비·VM 권위 북과 분기의 원인. **2026-08-28 3종 Disable + 북
@@ -366,7 +448,7 @@ RTC 웨이크는 AC 연결 시에만 허용된다 — **PC 에 무인 스케줄�
 
 ## 7. 전략 엔진
 
-### 일1런 선정 엔진 5종 (`live_engine.py:16-31, 331-345`)
+### 일1런 선정 엔진 7종 (`live_engine.py:16-46`, 디스패치 `select_targets`)
 
 | 엔진 | 정의 |
 |---|---|
@@ -376,6 +458,7 @@ RTC 웨이크는 AC 연결 시에만 허용된다 — **PC 에 무인 스케줄�
 | `buffett_v2` | 저변동(252일) 상위 pool → 적자·PE>60 만 컷(그 외 하드컷 없음) → `quality_value_score_v2`: 가치 FCF·이익수익률 z + 품질(ROIC 1.0·ROE 0.5·마진 0.5) − 구 하드컷(PE25·마진8%)의 최대 1z 연속 페널티, 섹터 틸트는 표본수축 부분풀링(min_n=4)으로 제거. **buffett A/B 실험군(12주, 아래)** |
 | `wood` | 단기 모멘텀(63일, skip 10) → `z(P/S) − z(배당수익률) + z(모멘텀)`. **가치 스크린 없음**(적자 혁신주 허용) |
 | `canslim_rdcf` | canslim 과 동일 가격스크린·펀더점수 위에 **역DCF 소프트 틸트**(완벽하게 가격된 종목 감점). **canslim A/B 실험군**(아래) |
+| `opus` | 모멘텀(126, skip 21) 상위 pool 30 ∪ **실제 보유** → 패킷(가격파생·차트 수치·펀더·뉴스(애널리스트 등급 제외)·실적일·거시·**market_stage** + 일봉 PNG 30장) → **Claude Opus 5.6 이 종목·비중 결정**(JSON 스키마 강제, `llm/daily.SYSTEM`; pool 전원 점수·태그도 출력) → 위생(pool 밖·중복 제거, top_n, 합 1 정규화 후 단일 캡 0.40). 실패·예산 소진 = skip. **장중 깨우기 2회**(`llm/intraday.py`, 10:30·15:30 ET) 는 §6 참조. 장부 폴더는 `experiments/<버전>-llm<해시8>`(llm/ 변경 시 opus 만 리셋). **2026-10-29 신설, v3-9·v3-10 확장** |
 
 canslim·canslim_rdcf 는 형제 디렉토리 `Projects/텔레그램_시그널_알리미` 에 의존하며 부재 시 명시적 error.
 
@@ -385,11 +468,19 @@ canslim·canslim_rdcf 는 형제 디렉토리 `Projects/텔레그램_시그널_�
 동일(top_n·pool·lookback·vol_target·reselect_days·universe·cash) — 다른 것은 선정 로직뿐(위
 엔진표). 페르소나 등록 = `personas.py:104`, 태스크 = `ustrade-paper-buffett_v2`.
 
-- **기간**: 12주 병행, **2026-08-04 ~ 10-27**.
+- **기간**: 12주 병행, **2026-10-12 ~ 2027-01-04** (paper-v3-5 T0 기준 재설정, 사용자 결정 2026-10-12).
+  최초 창 2026-08-04 ~ 10-27 은 무효(아래 — 두 arm 펀더 결측으로 선정 동일).
 - **판정**: NAV·MDD·회전율·선정품질 4지표 중 **3지표 이상 우세** 쪽을 승자로 채택하고 패자는
   삭제(A/B 종료). 동률이면 `buffett`(v1) 존치.
 - ⚠️ **§B 실험과 무관** — 판정 축·표본·시계가 다르다. 이 A/B 의 페르소나 성과를 §B(top_n 5
   canslim 실험)의 증거로 인용 금지.
+- ⚠️ **paper-v3-5 이전 구간(07-21~10-12)은 A/B 무효.** FMP 402(심볼 제한)로 두 arm 모두 펀더 20/20 결측 →
+  `eligible = ranked + missing` 이 저변동 순서 그대로가 되어 공통 28세션 최종 선정 **28/28 동일**. 실제로는
+  두 arm 모두 "저변동 20 + Piotroski" 였다. 펀더 채점은 paper-v3-5(yfinance)부터 처음 작동 → 판정일을
+  2027-01-04 로 재설정(2026-10-12 사용자 결정).
+- ⚠️ 같은 구간 **wood** 는 P/S 점수가 58/58 세션 무력(채점 가능 종목 ≤ top_n) — FMP 화이트리스트 종목
+  (MSFT·META·PLTR·AAPL·NVDA·AMD·COIN 등)이 모멘텀 순위와 무관하게 먼저 편입됐다. 그 구간 wood 성과는
+  설계 전략의 증거 아님.
 
 ### canslim A/B 실험군 — `canslim_rdcf` (2026-08-14 등록)
 
@@ -400,10 +491,13 @@ sp500·cash) — 다른 것은 **역DCF 밸류 오버레이 하나뿐**. 페르�
 밸류틸트 효과를 일1런 선정에서만 계측.
 
 - **틸트**: `gap = 내재성장(역DCF) − 실제성장(rev_g)`. gap>+10%p 부터 감점, +30%p 에 최대 1점
-  (`live_select_canslim_rdcf.GAP_FLOOR/GAP_SCALE/PENALTY_CAP`). 배제 아닌 순위 하향. FMP 결측·적자
-  FCF 는 무감점 폴백(canslim 순위 보존). 데이터: rev_g=canslim_tag(추가비용 0), market_cap·FCF=
-  `fmp.key_metrics_ttm` 1콜/종목(pool 12~25, 캐시 상각).
-- **기간·판정**: 12주 병행, 2026-08-14 개시. 판정은 buffett A/B 와 동일 틀 — NAV·MDD·회전율·선정품질
+  (`live_select_canslim_rdcf.GAP_FLOOR/GAP_SCALE/PENALTY_CAP`). 배제 아닌 순위 하향. 데이터 결측·적자
+  FCF 는 무감점 폴백(canslim 순위 보존). 데이터: rev_g=canslim_tag(추가비용 0), market_cap·FCF TTM=
+  yfinance(A엔진 Ticker 캐시 공유, `live_select_canslim_rdcf._mcap_fcf_ttm`) — paper-v3-4 부터.
+  ⚠️ 그 전(08-14~10-09, paper-v3~v3-3 포함)은 `fmp.key_metrics_ttm` 이 FMP 무료 플랜 심볼 제한으로
+  후보 21/25 에 402 → **31세션 감점 0회, canslim 과 사실상 동일**. 그 구간 rdcf 성과는 틸트 효과 증거 아님.
+- **기간·판정**: 12주 병행, **2026-10-12 ~ 2027-01-04** (틸트가 처음 작동한 paper-v3-4 기준 재설정,
+  사용자 결정 2026-10-12). 최초 창 2026-08-14 개시분은 위 ⚠️ 대로 감점 0회라 무효. 판정은 buffett A/B 와 동일 틀 — NAV·MDD·회전율·선정품질
   4지표 중 **3+ 우세** 쪽 채택, 동률이면 `oneil`(v1) 존치.
 - ⚠️ **§B 실험과 무관** — §B(top_n 5 canslim sp100 일1런)는 손대지 않았다. 이 A/B 는 sp500 페르소나
   트랙이고 판정 축·표본·시계가 §B 와 다르다. 이 A/B 성과를 §B 증거로 인용 금지.
@@ -442,7 +536,7 @@ risk_per_trade(2%) × (진입가/주당risk), 캡 40% × 0.95)`. 종전 고정 `
 공유라 동일 적용(짝실험 보존). 상세 `desks/risk/memory.md` 2026-08-28. 캡 바인딩 시 실손실 ≈ 0.2~0.4%
 equity/거래로 rpt 2% 보다 작다(보수적).
 
-**페르소나 10종**, 전원 시드 $100,000. 대조군 2종(`*_ctl`)은 비큐레이션 ADV16. `buffett_v2` 는
+**페르소나 12종**(2026-10-29 `opus` 추가, `oneil_daily` 포함), 전원 시드 $100,000. 대조군 2종(`*_ctl`)은 비큐레이션 ADV16. `buffett_v2` 는
 `buffett` 의 A/B 실험군, `canslim_rdcf` 는 `oneil`(canslim)의 A/B 실험군(위 §7 각 절).
 단 `canslim_rdcf` 는 일1런 전용(장중 루프 없음)이라 장중 9종에는 미포함.
 
@@ -453,11 +547,14 @@ equity/거래로 rpt 2% 보다 작다(보수적).
 
 ---
 
-## 8. 배포 게이트 — 11 스위트
+## 8. 배포 게이트 — 22 스위트 (2026-10-29, `tests_opus` 추가)
 
 ```bash
-python tools/run_tests.py     # → "ALL 11 SUITES PASS"
+python tools/run_tests.py     # → "ALL 22 SUITES PASS"
 ```
+
+⚠️ 아래 11종 목록은 2026-08 시점 기록. 현재 권위는 `tools/run_tests.py:SUITES`(22) — v3 이후 paper 무결성·관찰·
+대시보드·감사회귀·opus 스위트가 추가됐다.
 
 managed · toss · exit · hardening · panic · review · personas · intraday ·
 selection_review · canslim · dividends (`tools/run_tests.py:28-38`)

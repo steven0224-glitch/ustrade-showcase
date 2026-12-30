@@ -877,9 +877,13 @@ def test_paper_fee_toss_parity():
     pf = PaperBroker(cash=1000.0, price_fn=lambda s: 100.0, commission=0.001, spread=0.0, slippage=0.0, free_below=10.0)
     pf.place_order(OrderRequest("AAPL", Side.BUY, 0.08, OrderType.MARKET))
     check("$8 거래(≤$10) → 수수료 0 (현금 1000−8)", abs(pf._cash - 992.0) < 1e-9)
-    # 경계 바로 위 — 명목 $10.10(0.101주@$100): 수수료 부과
-    pf.place_order(OrderRequest("AAPL", Side.BUY, 0.101, OrderType.MARKET))
-    check("$10.1 거래(>$10) → 수수료 부과", abs(pf._cash - (992.0 - 10.1 - 10.1 * 0.001)) < 1e-9)
+    # 2자리 수량 정책: 요청 0.101주 → 실제 0.10주, 명목 $10은 무료.
+    rounded = pf.place_order(OrderRequest("AAPL", Side.BUY, 0.101, OrderType.MARKET))
+    check("실체결 0.10주 → $10 차감·수수료 0", rounded.filled_qty == 0.10 and abs(pf._cash - 982.0) < 1e-9)
+    check("현금과 보유 수량 일치", abs(pf._positions["AAPL"].qty - 0.18) < 1e-9)
+    # 경계 위의 유효 수량: 0.11주 × $100 = $11, 수수료 $0.011.
+    pf.place_order(OrderRequest("AAPL", Side.BUY, 0.11, OrderType.MARKET))
+    check("$11 거래 → 수수료 $0.011", abs(pf._cash - 970.989) < 1e-9)
     # 금액주문 경로도 동일 — orderAmount $9 매수: 무료
     pa = PaperBroker(cash=1000.0, price_fn=lambda s: 100.0, commission=0.001, spread=0.0, slippage=0.0, free_below=10.0)
     oa = pa.place_order(OrderRequest("AAPL", Side.BUY, 0, OrderType.MARKET, amount=9.0))

@@ -158,10 +158,11 @@ class IntradayTrader:
                         "session_open": self._session_open, "day_high": self._day_levels.get(s),
                         "accum_ok": self._accum.get(s, True)}
                     for s in self.watchlist}
-        self._load_rule_state()          # persist_state 페르소나 — 보유종목 트레일 앵커(hw 등) 세션 관통 복원
         # ctx['state'](트레일 hw·피라미딩 adds)가 정합하는 포지션 평단 지문 — reload 시 외부(run_live
         # 리밸런스)가 포지션을 바꿨는지 판정용(CS-1). 자기 체결은 지문 갱신해 오탐 방지.
         self._known_avg = {}             # sym -> ctx state 가 기준한 avg_price
+        self._known_qty = {}
+        self._load_rule_state()
         self.fills = []                  # 마지막 스냅샷 이후 체결(저널용)
         self.lock_miss = 0               # 공유책 락 미획득 누적(관측 — snapshot 레코드로 표면화)
         # 일중손실 baseline = *개장 자산*(보유분 포함). 가드의 지연캡처는 야간보유(oneil/wood)의
@@ -181,6 +182,8 @@ class IntradayTrader:
             held = [p.symbol for p in self.broker.get_positions() if p.qty > 1e-9]
         except Exception:
             return
+        if getattr(self, "experiment", None) and self.experiment.get("intraday") and self.log_dir:
+            held += _last_selection_final(Path(self.log_dir).parent, et_session())
         for s in held:
             if s not in self.aggs:
                 self.aggs[s] = BarAggregator(self._bar_seconds)
@@ -246,7 +249,7 @@ class IntradayTrader:
             print(f"[intraday:{self.name}] 룰상태 로드 실패(신규 seed): {e!r}", file=sys.stderr)
             return
         try:
-            held = {p.symbol for p in self.broker.get_positions() if p.qty > 1e-9}
+            held = {p.symbol: p for p in self.broker.get_positions() if p.qty > 1e-9}
         except Exception:
             held = set()
         for sym, st in (raw or {}).items():
@@ -254,14 +257,23 @@ class IntradayTrader:
                 continue
             if any(isinstance(v, float) and not math.isfinite(v) for v in st.values()):
                 continue                        # 손상 항목 — 그 종목만 신규 seed(전체 폐기 아님)
+            fingerprint = st.get("position_avg")
+            if fingerprint is not None and abs(float(fingerprint) - held[sym].avg_price) > 1e-6:
+                continue
+            if st.get("position_qty") is not None and abs(float(st["position_qty"]) - held[sym].qty) > 1e-6:
+                continue
             self.ctx[sym]["state"].update(st)
+            self._known_avg[sym] = float(held[sym].avg_price)
+            self._known_qty[sym] = float(held[sym].qty)
 
     def _save_rule_state(self):
         """ctx['state'] 비공집합 종목만 원자적 저장(guard._save 패턴). rule_state_file 없으면 no-op.
         크래시 시 마지막 저장 이후 분(分) 단위 hw 전진만 소실 — 트레일 폭이 소폭 넓어질 뿐 보호는 유지."""
         if not self.rule_state_file:
             return
-        data = {s: c["state"] for s, c in self.ctx.items() if c.get("state")}
+        data = {s: {**c["state"], "position_avg": self._known_avg.get(s),
+                    "position_qty": self._known_qty.get(s)}
+                for s, c in self.ctx.items() if c.get("state")}
         tmp = f"{self.rule_state_file}.{os.getpid()}.tmp"
         try:
             os.makedirs(os.path.dirname(self.rule_state_file), exist_ok=True)
@@ -320,6 +332,10 @@ class IntradayTrader:
             # (감사: 절대금액 하드코딩→equity 비율 전환). 조회실패는 cash 와 동일하게 fail-closed(0.0)
             # → frac*0=0 금액 시그널이 _execute 에서 amt<=0 로 무해 no-op(그 사이클 진입 스킵).
             self.ctx[sym]["equity"] = acct.equity
+            if self.guard is not None and hasattr(self.guard, "mark_equity"):
+                self.guard.mark_equity(acct.equity)
+                if getattr(self.guard, "halt_kind", "") == "total_drawdown" and pos is not None and pos.qty > 0:
+                    return [Signal("SELL_ALL", reason="누적 손실 한도 보호청산", protective=True)]
         except Exception:
             cash = 0.0
             self.ctx[sym]["equity"] = 0.0
@@ -379,14 +395,22 @@ class IntradayTrader:
         pos = self.broker.get_position(sym)
         st = self.ctx[sym]["state"]
         if pos is None or pos.qty <= 1e-9:
+            # flat 상태는 보유 지문(트레일 hw·피라미딩)만 버린다. chartist 의 `armed`(돌파→되돌림 대기)는
+            # flat 에서만 사는 다봉 상태라 여기서 지우면 매 바 무장해제 → 진입 영구 0(2026-10-06 실측,
+            # lock_all=True 이후 모든 바가 이 경로). 만료는 룰의 age 가 담당한다.
+            armed = st.get("armed")
             st.clear()
+            if armed is not None:
+                st["armed"] = armed
             self._known_avg.pop(sym, None)
             return
         cur = float(pos.avg_price)
         known = self._known_avg.get(sym)
-        if known is None or abs(known - cur) > 1e-6:   # 외부 변경(또는 첫 관측) → 트레일/피라미딩 상태 폐기
+        known_qty = self._known_qty.get(sym)
+        if known is None or abs(known - cur) > 1e-6 or (known_qty is not None and abs(known_qty - pos.qty) > 1e-6):   # 외부 변경(또는 첫 관측) → 트레일/피라미딩 상태 폐기
             st.clear()
             self._known_avg[sym] = cur
+            self._known_qty[sym] = float(pos.qty)
 
     def _execute(self, sym: str, sig: Signal):
         # 킬스위치 정지 중 — 신규진입·피라미딩 차단, 보호청산(SELL/SELL_ALL protective)만 통과(B6).
@@ -445,6 +469,7 @@ class IntradayTrader:
             flat = npos is None or npos.qty <= 1e-9
             if not flat:
                 self._known_avg[sym] = float(npos.avg_price)
+                self._known_qty[sym] = float(npos.qty)
             else:
                 self._known_avg.pop(sym, None)
             if self.guard is not None:
@@ -458,6 +483,7 @@ class IntradayTrader:
                 st["adds"] = st.get("adds", 0) + 1
             rec = {"ts": _now_iso(), "persona": self.name, "action": sig.action, "symbol": sym,
                    "qty": round(order.filled_qty, 6), "price": round(order.avg_fill_price, 4),
+                   "fee": getattr(order, "fee", None), "order_id": order.order_id,
                    "reason": sig.reason}
             self.fills.append(rec)
             self._journal_action(rec)
@@ -566,18 +592,25 @@ class IntradayTrader:
             return
         orders = [{"symbol": f["symbol"], "side": ("BUY" if f["action"] == "BUY" else "SELL"),
                    "qty": f["qty"], "fill": f["price"], "status": "FILLED",
-                   "reason": f.get("reason", "")} for f in self.fills]   # 장중 룰 사유(돌파/손절/트림/익절…) — 대시보드 기록칸
+                   "reason": f.get("reason", ""), "fee": f.get("fee"),
+                   "order_id": f.get("order_id")} for f in self.fills]   # 장중 룰 사유(돌파/손절/트림/익절…) — 대시보드 기록칸
         halted = bool(getattr(self.guard, "halted", False)) if self.guard is not None else False
         ds = getattr(self.guard, "day_start_equity", None) if self.guard is not None else None
         daily_pnl = (acct.equity / ds - 1.0) if ds else 0.0       # 대시보드 당일손익(개장자산 baseline)
         rec = {"ts": _now_iso(), "broker": "paper", "persona": self.name, "session": session,
                "status": "intraday", "intraday": True, "halted": halted,   # 일중손실 정지 표면화(대시보드)
                "ks_halted": self.ks_halted,         # 외부 킬스위치 정지(B6) — 일중손실 halt 와 구분 표면화
+               "halt_kind": getattr(self.guard, "halt_kind", ""),
+               "hwm": getattr(self.guard, "hwm", None),
                "daily_pnl": round(daily_pnl, 4),
                "lock_miss": self.lock_miss,         # 공유책 락 미획득 누적 — 무음 보류 관측(0 이 정상)
                "account": {"cash": round(acct.cash, 2), "equity": round(acct.equity, 2)},
                "positions": positions, "orders": orders,
                "reconcile": {"ok": True, "drift": []}}
+        if getattr(self, "experiment", None):
+            from experiment import record_identity
+            rec.update(record_identity(self.experiment, session))
+            rec["quote_quality"] = {"timestamp_kind": "received", "exchange_timestamp_available": False, "volume_available": False}
         if self.guard is not None and hasattr(self.guard, "turnover_summary"):
             rec["turnover"] = self.guard.turnover_summary()   # 하루 회전 요약(보호청산 건수·명목, B10)
         path = os.path.join(self.log_dir, "runs.jsonl")
@@ -682,7 +715,8 @@ def _wait_until_open(max_wait=4 * 3600, poll=30, sleep_fn=None, now_fn=None):
 def _append_jsonl(path: str, rec: dict):
     from paths import append_jsonl_rotating
     try:
-        append_jsonl_rotating(path, rec)
+        # 2026-11-16 runs.jsonl 은 paper_workflow.append_run(backups=24)과 같은 정책 — backups=1 이면 .1 을 덮어 이력 소실
+        append_jsonl_rotating(path, rec, backups=24 if os.path.basename(str(path)) == "runs.jsonl" else 1)
     except Exception as e:
         print(f"[intraday] 저널 실패 {path}: {e!r}", file=sys.stderr)
 
@@ -703,6 +737,9 @@ def _read_killswitch(path: str):
     JSON 손상은 fail-closed(halted) — guardrail._load_state_file 과 동일 철학(의심스러우면 정지).
     장중에서 halted 는 '신규진입 차단'일 뿐 보호청산은 계속되므로 이 보수성의 비용은 진입 스킵뿐."""
     state_dir = os.path.dirname(path)
+    home = Path(state_dir).parent
+    if home.parent.name == "experiments" and (home.parent.parent / "state" / "HALT").exists():
+        return True, "Parent experiment home manual HALT"
     if os.path.exists(os.path.join(state_dir, "HALT")):
         return True, "수동 HALT 파일 존재 (state/HALT)"
     marker = path[:-5] + ".halt" if path.endswith(".json") else path + ".halt"
@@ -895,7 +932,7 @@ def _accum_flags_for(personas_map, load_fn=None, session=None):
 
 def build_traders(quote_fn, personas_map, rules_map, home_fn=persona_home, guard_factory=None,
                   today=None, regime_on=True, daily_session=None, day_levels=None,
-                  accum_flags=None):
+                  accum_flags=None, broker_quote_fn=None, broker_options=None, lock_all=False):
     """intraday=True 페르소나별 IntradayTrader 구성 — 전부 주입 → 네트워크 없이 테스트.
     각 페르소나 별 home(책 영속·로그 격리). 룰 미존재 페르소나는 skip.
     today(=ET 세션 날짜)는 가드 상태파일의 날짜 키 — 장중 크래시→재시작 시 *당일* 가드(halt·baseline) 복원.
@@ -929,10 +966,10 @@ def build_traders(quote_fn, personas_map, rules_map, home_fn=persona_home, guard
         # 수수료 = 토스 패리티 0.1% + 명목 $10 이하 무료 — run_live make_broker 와 동일 정책.
         # cash 폴백 2000.0 = 구 $2000 시드 잔재(현 페르소나 4종 전원 cash 키 보유) — cash 키 없이
         # 신규 페르소나가 추가되면 조용히 $2000 로 시딩되는 함정이니 새 페르소나엔 cash 필수 지정.
-        broker = PaperBroker(cash=float(meta.get("cash", 2000.0)), price_fn=quote_fn,
+        broker = PaperBroker(cash=float(meta.get("cash", 2000.0)), price_fn=broker_quote_fn or quote_fn,
                              commission=float(os.environ.get("USTRADE_PAPER_FEE_RATE") or 0.001),
                              free_below=float(os.environ.get("USTRADE_PAPER_FREE_BELOW") or 10.0),
-                             state_file=state_file)
+                             state_file=state_file, **(broker_options or {}))
         guard_state = os.path.join(str(home), "state", f"intraday_guard_{name}.json")
         guard = guard_factory(meta, state_file=guard_state, today=today) if guard_factory else None
         # 가드가 *오늘자* day_start_equity 를 이미 선복원했으면(guard._load, 이 시점=트레이더 생성
@@ -940,7 +977,7 @@ def build_traders(quote_fn, personas_map, rules_map, home_fn=persona_home, guard
         # 가 같은 세션 재시작과 전일 이월을 구분하는 유일한 신호(P2-B5, 신규 파일 불요).
         resumed_today = guard is not None and getattr(guard, "day_start_equity", None) is not None
         # daily_run 페르소나(oneil/wood)는 일1런과 책 공유 → run.lock 으로 세션 중 동시쓰기 직렬화.
-        book_lock = os.path.join(str(home), "state", "run.lock") if meta.get("daily_run") else None
+        book_lock = os.path.join(str(home), "state", "run.lock") if meta.get("daily_run") or lock_all else None
         watchlist = _watchlist_for(meta, home=home, broker=broker,   # daily_run → 당일 일1런 선정분(신선)∪보유
                                    session=daily_session)
         # 오버나이트 페르소나(persist_state) — 룰상태(트레일 hw) 세션 관통 영속 파일 배선.
@@ -995,10 +1032,42 @@ def _build_traders(quote_client, only=None):
     except Exception:
         IntradayGuard = None
     pmap = _persona_map(only)
-    return build_traders(quote_client.last, pmap, intraday_rules.RULES,
-                         guard_factory=IntradayGuard, regime_on=_resolve_regime(),
-                         day_levels=_day_levels_for(pmap),   # 스윙 피벗(없으면 {} — 네트워크 0)
-                         accum_flags=_accum_flags_for(pmap))  # 매집 게이트(기본 off — {} 무비용)
+    from experiment import runtime_home, ensure_manifest
+    from paper_workflow import config_for, apply_actions
+    from paper_market import RawMarket
+    import universe
+    market = RawMarket()
+    manifests = {}
+    for name, meta in pmap.items():
+        if not meta.get("intraday"):
+            continue
+        home = runtime_home(persona_home(name))
+        cfg, _ = config_for(name)
+        with RunLock(home / "state" / "run.lock"):
+            manifest = ensure_manifest(home, name, cfg, universe.get_universe(cfg.universe), meta["cash"], meta)
+            from broker.paper import PaperBroker
+            book = PaperBroker(cash=meta["cash"], state_file=home / "state" / f"paper_book_{name}.json")
+            book.reload()
+            if not book._state_file.exists():
+                book._save()
+            apply_actions(home, book, market, et_session(), manifest)
+            manifests[name] = manifest
+    def execution_quote(symbol):
+        # Endpoint has no exchange timestamp/volume. Record reception explicitly;
+        # do not present this as exchange freshness or volume-constrained execution.
+        q = quote_client.get_quote(symbol)
+        return {"last": q.last, "timestamp": datetime.now(timezone.utc).isoformat(),
+                "source": "toss_last_received", "timestamp_kind": "received"}
+    traders = build_traders(quote_client.last, pmap, intraday_rules.RULES,
+                         home_fn=lambda name: runtime_home(persona_home(name)),
+                         guard_factory=IntradayGuard, regime_on=_resolve_regime(), daily_session=et_session(),
+                         day_levels=_day_levels_for(pmap), accum_flags=_accum_flags_for(pmap),
+                         broker_quote_fn=execution_quote,
+                         broker_options={"max_quote_age_seconds": 180}, lock_all=True)
+    for trader in traders:
+        trader.experiment = manifests[trader.name]
+    return traders
+
 
 
 def _daily_running(home) -> bool:
@@ -1102,7 +1171,9 @@ def main(argv=None):
     vol_shadow = None                                 # KIS 볼륨 섀도(관찰 전용)
     with ExitStack() as stack:
         # 페르소나(=책)별 프로세스 락. 종전 cache_base+--only 키 락의 이중가동 구멍은 persona_lock_path 참조.
-        owned = _acquire_persona_locks(_persona_map(only), stack)
+        from experiment import runtime_home
+        owned = _acquire_persona_locks(_persona_map(only), stack,
+                    home_fn=lambda name: runtime_home(persona_home(name)))
         if not owned:
             print("[intraday] 가동 대상 없음(활성 장중 페르소나 0 또는 전부 타 인스턴스 점유) — 종료")
             return 0

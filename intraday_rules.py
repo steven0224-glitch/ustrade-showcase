@@ -199,8 +199,9 @@ def wood_rule(bars, pos, cash, ctx):
         if regime_on and ma is not None and c > ma and _thrust(bars, 3) > tmin and cash >= entry_amt:
             return [Signal("BUY", amount=entry_amt, reason="MA 회복 모멘텀")]
         return []
-    # 손절은 MA*(1-stop) 임계 기반(진입가 아님) — 진입 직후 MA 가 평단 근처면 단일봉 급락이 트림만
-    # 유발하고 MA-stop 은 아직 미발화일 수 있음(임계기반 특성). 보호청산은 protective 로 항상 허용.
+    # 평단 보호선은 재시작·MA 워밍업과 무관하다. 갭에서는 임계보다 큰 손실로 체결될 수 있다.
+    if c <= pos.avg_price * (1 - stop):
+        return [Signal("SELL_ALL", reason="평단 보호 손절", protective=True)]
     if ma is not None:
         if c < ma * (1 - stop):                          # 손절 — MA 아래 깊이 이탈
             st.clear()
@@ -463,12 +464,10 @@ def protective_levels(rule_key, st, cfg, avg_price, bars=None):
             sp = cfg.get("stop_pct", 0.03 if rule_key == "livermore" else 0.08)
             hw = float(st.get("hw", avg_price))
             return {"stop": round(hw * (1 - sp), 4)}
-        if rule_key == "wood":                           # MA 임계(진입가 아님) — 바 필요
+        if rule_key == "wood":
             sp = cfg.get("stop_pct", 0.05)
             ma = _ma([b.close for b in (bars or [])], cfg.get("ma_bars", 20))
-            if ma is None:
-                return {}
-            return {"stop": round(ma * (1 - sp), 4)}
+            return {"stop": round(max(avg_price, ma or avg_price) * (1 - sp), 4)}
     except Exception:
         pass
     return {}

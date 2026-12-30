@@ -35,14 +35,15 @@ def make_broker(kind: str, prices, cash_cap=None, paper_cash=None, state_file=No
         b.connect()
         # 관리 슬리브로 감쌈 — 자동매매가 자기 매수분만 다루고 기존 보유분은 절대 안 건드림.
         return ManagedBroker(b, STATE_DIR / "toss_sleeve.json", cash_cap=cash_cap)
-    snap = {s: float(prices[s].iloc[-1]) for s in prices.columns}
+    from paper_market import RawMarket
+    market = RawMarket()
     cash = paper_cash if paper_cash is not None else float(os.environ.get("PAPER_CASH", "100000"))
     # state_file 설정 시(페르소나) 현금·포지션 디스크 영속 → 다일 진화(스케줄 재실행 간 책 유지).
     # 수수료 = 토스 패리티 0.1% 기본(USTRADE_PAPER_FEE_RATE), 단 명목 $10 이하 거래는 무료
     # (USTRADE_PAPER_FREE_BELOW) — 실거래 예행연습 비용 현실화.
     fee = float(os.environ.get("USTRADE_PAPER_FEE_RATE") or 0.001)
     free_below = float(os.environ.get("USTRADE_PAPER_FREE_BELOW") or 10.0)
-    return PaperBroker(cash=cash, price_fn=lambda s: snap[s], commission=fee,
+    return PaperBroker(cash=cash, price_fn=market.quote, commission=fee,
                        free_below=free_below, state_file=state_file)
 
 
@@ -182,7 +183,7 @@ def _apply_dashboard_settings(cfg: RunConfig) -> RunConfig:
 def run(cfg: RunConfig = None, broker_kind: str = None, reset_halt: bool = False,
         force: bool = False, cash_cap: float = None, persona: str = None,
         paper_cash: float = None, confirm_live: bool = False,
-        cli_overrides: dict = None) -> dict:
+        cli_overrides: dict = None, paper_execute: bool = False) -> dict:
     cfg = _normalize_cfg(cfg or RunConfig())
     broker_kind = broker_kind or os.environ.get("BROKER", "paper")
     if not persona:                                   # 페르소나 프리셋엔 대시보드 설정 미적용
@@ -193,6 +194,10 @@ def run(cfg: RunConfig = None, broker_kind: str = None, reset_halt: bool = False
             setattr(cfg, _k, _v)
     if not cfg.fractional and os.environ.get("USTRADE_FRACTIONAL") in ("1", "true", "True"):
         cfg.fractional = True
+    if persona or broker_kind == "paper":
+        from paper_workflow import run as run_paper
+        return run_paper(cfg=cfg, persona=persona, paper_cash=paper_cash,
+                         execute_only=paper_execute, force=force, reset_halt=reset_halt)
     # 페르소나(모의매매 전략 프리셋) — 항상 paper + 책 디스크 영속(다일 진화). 실거래 무관.
     state_file = None
     persona_lock = None
@@ -363,6 +368,7 @@ def main():
                     help="소수주 모드 — BUY=금액주문(orderAmount $), SELL=소수 수량(토스 US 시장가매도). 기본 정수주")
     ap.add_argument("--confirm-live", dest="confirm_live", action="store_true",
                     help="실거래(toss) 명시 확인 — 없으면 env BROKER=toss 라도 실거래 거부(우발 활성화 차단)")
+    ap.add_argument("--paper-execute", action="store_true", help="저장된 paper 신호만 집행하고 독립 평가 기록")
     a = ap.parse_args()
     # 기동 지터 — 페르소나 3종(setup_paper_tasks.ps1)이 동일 ustrade-entry 트리거로 동시 발사돼
     # cold cache 에 yfinance/FMP·공유캐시를 같은 찰나에 강타하는 것 분산. 대화형 수동 run·env 0 이면
@@ -377,7 +383,7 @@ def main():
         for k, v in p["overrides"].items():
             setattr(cfg, k, v)
         res = run(cfg=cfg, broker_kind="paper", reset_halt=a.reset_halt, force=a.force,
-                  persona=a.persona, paper_cash=p["cash"])
+                  persona=a.persona, paper_cash=p["cash"], paper_execute=a.paper_execute)
     else:
         cfg = RunConfig(strategy=a.strategy)
         if a.fractional:
@@ -390,12 +396,12 @@ def main():
         if cap is None and os.environ.get("TOSS_MANAGED_CASH"):
             cap = float(os.environ["TOSS_MANAGED_CASH"])
         res = run(cfg=cfg, broker_kind=a.broker, reset_halt=a.reset_halt, force=a.force, cash_cap=cap,
-                  confirm_live=a.confirm_live,
+                  confirm_live=a.confirm_live, paper_execute=a.paper_execute,
                   cli_overrides={"top_n": a.top_n} if a.top_n else None)
     print(f"status: {res['status']}" + (f" | {res.get('reason','')}" if res.get("reason") else ""))
     # 종료코드 매핑(OPS-1) — Task Scheduler/모니터링이 실패를 구분하도록. main() 이 None 을
     # 반환하면 sys.exit(None)=0 이라 모든 크래시/트립이 '성공'으로 보이던 버그.
-    benign = {"ok", "already_ran", "locked", "skip", "hold"}   # 정상/무해 → 0
+    benign = {"ok", "already_ran", "locked", "skip", "hold", "queued", "idle"}   # 정상/무해 → 0
     soft = {"stale", "partial"}                         # 거래 보류/부분 → 1 (주의)
     s = res["status"]
     return 0 if s in benign else (1 if s in soft else 2)   # 그 외(halted/tripped/error/crash) → 2

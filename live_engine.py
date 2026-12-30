@@ -36,10 +36,15 @@ try:
     from live_select_canslim_rdcf import select as _select_canslim_rdcf   # canslim A/B 실험군(역DCF 밸류틸트)
 except Exception:
     _select_canslim_rdcf = None
+try:
+    from live_select_opus import select as _select_opus   # paper 페르소나(Claude Opus 판단형) — SDK 는 호출 시 지연 import
+except Exception:
+    _select_opus = None
 # ⚠️ 미등록 전략명은 `_STRATEGIES.get(...) or select` 로 **모멘텀에 조용히 폴백**한다 —
 # buffett_v2 를 여기 넣지 않으면 페르소나가 모멘텀을 돌리면서 로그만 buffett_v2 로 남는다.
 _STRATEGIES = {"canslim": _select_canslim, "buffett": _select_buffett, "wood": _select_wood,
-               "buffett_v2": _select_buffett_v2, "canslim_rdcf": _select_canslim_rdcf}
+               "buffett_v2": _select_buffett_v2, "canslim_rdcf": _select_canslim_rdcf,
+               "opus": _select_opus}
 
 
 @dataclass
@@ -82,7 +87,8 @@ def _dump_orders(orders) -> list:
     out = []
     for o in orders:
         d = {"side": o.request.side.value, "symbol": o.request.symbol,
-             "qty": o.request.qty, "fill": o.avg_fill_price,
+             "qty": o.filled_qty if o.filled_qty else o.request.qty, "fill": o.avg_fill_price,
+             "order_id": o.order_id, "fee": getattr(o, "fee", None),
              "ref": o.request.ref_price,
              "status": o.status.value, "message": o.message,
              "reason": getattr(o.request, "reason", "")}   # 매매 사유(전략 근거) — 대시보드 기록칸
@@ -158,7 +164,8 @@ def _await_fills(broker, orders, timeout: float, interval: float):
 
     PaperBroker 처럼 즉시 FILLED 면 루프 미진입(대기 0). toss 등 비동기 체결만 폴링.
     """
-    pending = [o for o in orders if o.status not in _TERMINAL]
+    pending = [o for o in orders if o.status not in _TERMINAL
+               and not getattr(o, "execution_complete", False)]
     if not pending:
         return orders
     deadline = time.monotonic() + timeout
@@ -166,13 +173,14 @@ def _await_fills(broker, orders, timeout: float, interval: float):
         time.sleep(interval)
         still = []
         for o in pending:
+            u = o
             try:
                 u = broker.get_order(o.order_id)
                 o.status, o.filled_qty, o.avg_fill_price = u.status, u.filled_qty, u.avg_fill_price
                 o.message = u.message
             except Exception:
                 pass
-            if o.status not in _TERMINAL:
+            if o.status not in _TERMINAL and not getattr(u, "execution_complete", False):
                 still.append(o)
         pending = still
     return orders
@@ -186,7 +194,7 @@ def _reconcile(prior_qty: dict, orders, broker) -> list:
     """
     expected = dict(prior_qty)
     for o in orders:
-        if o.status == OrderStatus.FILLED:
+        if o.filled_qty > 0:
             d = o.filled_qty if o.request.side == Side.BUY else -o.filled_qty
             expected[o.request.symbol] = expected.get(o.request.symbol, 0) + d
     try:
@@ -201,9 +209,42 @@ def _reconcile(prior_qty: dict, orders, broker) -> list:
     return drift
 
 
+def select_targets(prices, cfg, context=None):
+    """Create a decision without placing orders; also used by deferred paper execution.
+    context: 호출측(paper_workflow)이 아는 결정 맥락 — opus 엔진만 소비(prev_weights·state_dir)."""
+    # 선택(전략 디스패치) + 리스크
+    if cfg.strategy in _STRATEGIES and _STRATEGIES[cfg.strategy] is None:
+        _why = {"canslim": "A(텔레그램 시그널) 모듈 미발견"}.get(cfg.strategy, "선택모듈 로드 실패")
+        raise ValueError(f"{cfg.strategy} 전략 사용 불가 — {_why}")
+    sel_fn = _STRATEGIES.get(cfg.strategy) or select   # momentum/그외 → 글로벌 select(테스트 훅)
+    _sel_kw = dict(lookback=cfg.lookback, top_n=cfg.top_n, pool=cfg.pool,
+                   min_margin=cfg.min_margin, max_pe=cfg.max_pe,
+                   min_market_cap=cfg.min_market_cap, max_market_cap=cfg.max_market_cap,
+                   use_pead=cfg.use_pead, pead_weight=cfg.pead_weight,
+                   use_alpha=cfg.use_alpha, alpha_weight=cfg.alpha_weight)
+    if cfg.strategy in ("canslim", "canslim_rdcf"):    # canslim 계열 안전다이얼 — momentum select 은
+        _sel_kw.update(min_score=cfg.min_score,        # 이 kwargs 를 안 받으므로(**_ 없음) canslim 계열일 때만 전달
+                       value_trap_gate=cfg.value_trap_gate, min_proximity=cfg.min_proximity)
+    elif cfg.strategy in ("buffett", "buffett_v2"):     # buffett 계열도 Piotroski veto 다이얼 공유(그 외 kwargs 는 canslim 전용)
+        _sel_kw.update(value_trap_gate=cfg.value_trap_gate)
+    elif cfg.strategy == "opus":                        # 모델에 직전 결정 비중(회전 억제)과 사용 장부 위치를 넘김
+        _sel_kw.update(prev_weights=(context or {}).get("prev_weights"), state_dir=(context or {}).get("state_dir"))
+    weights, sel = sel_fn(prices, **_sel_kw)
+    risk = {}
+    if weights and cfg.vol_target > 0:
+        weights, risk = apply_overlay(prices, weights, vol_target=cfg.vol_target, regime_ma=cfg.regime_ma)
+    elif cfg.vol_target > 0:
+        # 2026-11-16 빈 선정도 레짐 판정 — OFF 면 risk.regime=OFF 로 청산 경로, 판정 실패는 보유 유지(STRAT-3)
+        try:
+            _, risk = apply_overlay(prices, {}, vol_target=cfg.vol_target, regime_ma=cfg.regime_ma)
+        except Exception:
+            risk = {}
+    return weights, sel, risk
+
+
 def run_once(prices, broker, cfg: RunConfig, today: str, reset_halt: bool = False,
              force: bool = False, ks_namespace: str = "", lock_path=None,
-             reselect_due: bool = True, dividends_marker=None) -> dict:
+             reselect_due: bool = True, dividends_marker=None, prepared=None, state_dir=None) -> dict:
     """1회 리밸런스 실행. 구조화 결과 반환.
 
     status: ok | halted | tripped | error | partial | already_ran | stale | locked | skip | hold
@@ -239,7 +280,7 @@ def run_once(prices, broker, cfg: RunConfig, today: str, reset_halt: bool = Fals
                 from dividends import process_dividends
                 div_events = process_dividends(broker, today, dividends_marker)
             res = _run_once_locked(prices, broker, cfg, today, reset_halt, force, ks_namespace,
-                                   reselect_due=reselect_due)
+                                   reselect_due=reselect_due, prepared=prepared, state_dir=state_dir)
             if div_events:
                 res["dividends"] = div_events
             return res
@@ -248,8 +289,8 @@ def run_once(prices, broker, cfg: RunConfig, today: str, reset_halt: bool = Fals
 
 
 def _run_once_locked(prices, broker, cfg, today, reset_halt, force, ks_namespace="",
-                     reselect_due=True) -> dict:
-    ks = KillSwitch(today=today, namespace=ks_namespace)
+                     reselect_due=True, prepared=None, state_dir=None) -> dict:
+    ks = KillSwitch(today=today, namespace=ks_namespace, **({"state_dir": state_dir} if state_dir else {}))
     if reset_halt:
         ks.reset()
     ks.resume_if_new_day()   # 새 거래일이면 일일손실 정지 자동해제 (is_halted 前 — 안 하면 영구정지)
@@ -339,22 +380,13 @@ def _run_once_locked(prices, broker, cfg, today, reset_halt, force, ks_namespace
         except Exception:
             pass
 
-    # 선택(전략 디스패치) + 리스크
-    if cfg.strategy in _STRATEGIES and _STRATEGIES[cfg.strategy] is None:
-        _why = {"canslim": "A(텔레그램 시그널) 모듈 미발견"}.get(cfg.strategy, "선택모듈 로드 실패")
-        return {"status": "error", "reason": f"{cfg.strategy} 전략 사용 불가 — {_why}"}
-    sel_fn = _STRATEGIES.get(cfg.strategy) or select   # momentum/그외 → 글로벌 select(테스트 훅)
-    _sel_kw = dict(lookback=cfg.lookback, top_n=cfg.top_n, pool=cfg.pool,
-                   min_margin=cfg.min_margin, max_pe=cfg.max_pe,
-                   min_market_cap=cfg.min_market_cap, max_market_cap=cfg.max_market_cap,
-                   use_pead=cfg.use_pead, pead_weight=cfg.pead_weight,
-                   use_alpha=cfg.use_alpha, alpha_weight=cfg.alpha_weight)
-    if cfg.strategy in ("canslim", "canslim_rdcf"):    # canslim 계열 안전다이얼 — momentum select 은
-        _sel_kw.update(min_score=cfg.min_score,        # 이 kwargs 를 안 받으므로(**_ 없음) canslim 계열일 때만 전달
-                       value_trap_gate=cfg.value_trap_gate, min_proximity=cfg.min_proximity)
-    elif cfg.strategy in ("buffett", "buffett_v2"):     # buffett 계열도 Piotroski veto 다이얼 공유(그 외 kwargs 는 canslim 전용)
-        _sel_kw.update(value_trap_gate=cfg.value_trap_gate)
-    weights, sel = sel_fn(prices, **_sel_kw)
+    if prepared is None:
+        if cfg.strategy in _STRATEGIES and _STRATEGIES[cfg.strategy] is None:
+            why = {"canslim": "A(텔레그램 시그널) 모듈 미발견"}.get(cfg.strategy, "선택모듈 로드 실패")
+            return {"status": "error", "reason": f"{cfg.strategy} 전략 사용 불가 — {why}"}
+        weights, sel, risk = select_targets(prices, cfg)
+    else:
+        weights, sel, risk = (dict(prepared[k]) for k in ("weights", "selection", "risk"))
     # 보호종목 방어 다중화(엔진 계층) — run_live 호출지점 외에 엔진에서도 protected 를 타겟에서 제외.
     # ManagedBroker 만 .protected 보유(없으면 무시). 정규화 비교(BRK.B↔BRK-B). 비면 아래 skip 가 잡음.
     prot = getattr(broker, "protected", None)
@@ -366,15 +398,12 @@ def _run_once_locked(prices, broker, cfg, today, reset_halt, force, ks_namespace
             sel["protected_dropped"] = sorted(dropped)
     # STRAT-3 — 선택 공집합(모멘텀/스크린 결과 없음)은 '보류'(현 포지션 유지)로 처리. 빈 비중을
     # 그대로 흘리면 Executor 가 전 종목 청산 → 데이터 결함에 전량 현금화하는 사고. (레짐 OFF 의
-    # 의도적 현금화는 apply_overlay 가 따로 {} 반환 → 그 경로는 정상 청산이라 여기서 안 걸림.)
-    if not weights:
+    # 의도적 현금화는 select_targets 가 선정 공집합이어도 레짐을 판정해 risk.regime=OFF 를 채움 →
+    # 그 경로는 정상 청산이라 여기서 안 걸림. 레짐 판정 실패(risk 비어 있음)는 보류.)
+    if not weights and risk.get("regime") != "OFF":
         return {"status": "skip",
                 "reason": "선택 종목 없음 (모멘텀/스크린 결과 공집합) — 거래 보류(포지션 유지)",
                 "selection": sel}
-    risk = {}
-    if cfg.vol_target > 0:
-        weights, risk = apply_overlay(prices, weights, vol_target=cfg.vol_target,
-                                      regime_ma=cfg.regime_ma)
 
     # STRAT-2 — 과소선택(스크린이 종목수를 top_n 미만으로 줄임)으로 1/len(final) 이 단일비중
     # 한도를 넘으면 check_targets 가 영구정지(L-D 와 같은 함정의 런타임 경로). 영구정지 대신
@@ -433,7 +462,7 @@ def _run_once_locked(prices, broker, cfg, today, reset_halt, force, ks_namespace
     # 잔존 미체결 주문 취소(best-effort) — 미취소 DAY주문이 장중 늦게 체결되면 다음 런 재플랜이
     # 같은 의도를 또 매수(더블바이). 취소 성공분은 CANCELLED 로 표시 → record_fills 가 pending 해소.
     for o in orders:
-        if o.status not in _TERMINAL and o.order_id:
+        if o.status not in _TERMINAL and o.order_id and not getattr(o, "execution_complete", False):
             try:
                 if gbroker.cancel_order(o.order_id):
                     o.status = OrderStatus.CANCELLED
@@ -453,10 +482,13 @@ def _run_once_locked(prices, broker, cfg, today, reset_halt, force, ks_namespace
     bad = [o for o in orders if o.status != OrderStatus.FILLED]
     if bad:
         msg = "; ".join(f"{o.request.symbol} {o.status.value}: {o.message}" for o in bad)
-        try:
-            ks.record_error("주문 미완료: " + msg)   # 에러 누적 (한도 시 자동 정지)
-        except HaltError:
-            pass   # 정지 설정됨 — partial 로 보고하고 다음 실행이 재조정
+        unexpected = [o for o in bad if not getattr(o, "paper_liquidity_limited", False)]
+        if unexpected:
+            try:
+                ks.record_error("주문 미완료: " + msg)
+            except HaltError:
+                pass
+        # Expected paper liquidity exhaustion is retried next minute, not a broker outage.
         return {"status": "partial", "reason": msg, "orders": _dump_orders(orders),
                 "selection": sel, "risk": risk, **_acct_snapshot(gbroker)}
 

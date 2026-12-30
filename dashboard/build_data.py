@@ -3,22 +3,26 @@
 데이터 소스 (우선순위·폴백):
   · Portfolio/요약/Control  : 실 엔진 저널(runs.jsonl) + killswitch + toss_sleeve  → 없으면 시뮬레이션
   · Market 지수             : yfinance 라이브(^GSPC/^IXIC/^DJI/^VIX)               → 실패 시 캐시 내부지표
-  · Market Insight 뉴스      : yfinance 종목 뉴스                                    → 실패 시 정적 샘플
+  · Market Insight 뉴스      : yfinance 종목 뉴스                                    → 실패 시 미수신
   · Radar / AI Analysis     : 라이브 data.load 캐시 모멘텀 스캔 (계좌 무관 — '스캐너' 뷰, 자동 신선화) → 오프라인 시 정적 data_cache 폴백
   · Sparkline               : 캐시 종가 / 저널 equity 곡선
 
 사용:
   python dashboard/build_data.py            # 라이브 시도(지수·뉴스), 실 저널 우선
-  python dashboard/build_data.py --offline  # 네트워크 안 씀(지수=내부지표, 뉴스=샘플)
+  python dashboard/build_data.py --offline  # 네트워크 안 씀(지수=내부지표, 뉴스=미수신)
   python dashboard/build_data.py --sim      # 포트폴리오 강제 시뮬(실 저널 무시)
 산출물: dashboard/data.js  (window.DASH_DATA = {...})
 """
 import argparse
 import concurrent.futures as _cf
 import glob
+import hashlib
+from collections import deque
+from functools import lru_cache
 import json
 import os
 import sys
+from pathlib import Path
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -60,6 +64,7 @@ def _timeout(fn, secs):
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)                      # 프로젝트 모듈(paths 등) import 용
+from paper_comparison import compare as compare_paper, comparison_readiness, drawdown, finite, load_marks, load_fills, load_execution
 CACHE = os.path.join(ROOT, "data_cache")      # 정적 오프라인 폴백 — 온라인은 data.load(=DATA_CACHE) 우선
 OUT = os.environ.get("USTRADE_DASH_DATA") or os.path.join(HERE, "data.js")  # 실데이터 PII — 운영은 비동기(비-OneDrive) 경로로 재지정 권장
 
@@ -96,7 +101,10 @@ def _freshest_csv(ticker, min_rows=71):
     2022-2026 CSV 를 가려 스캔/모멘텀이 1.5년 묵던 버그. 모멘텀·MA 계산 최소 행수 미만은
     후보 제외하되, 충분한 게 하나도 없으면 티커 유실 방지로 전체에서 freshest 선택."""
     cands = []
-    for p in glob.glob(os.path.join(CACHE, f"{ticker}_*.csv")):
+    from paths import DATA_CACHE
+    candidates = set(glob.glob(os.path.join(CACHE, f"{ticker}_*.csv")))
+    candidates.update(str(p) for p in DATA_CACHE.glob(f"{ticker}_*.csv"))
+    for p in candidates:
         try:
             with open(p, encoding="utf-8") as f:
                 lines = f.readlines()
@@ -219,18 +227,30 @@ def persona_stats(trades, seed, curve):
     from collections import defaultdict, deque
     lots = defaultdict(deque)   # tk -> deque of [qty, fill]
     realized = []               # 청산 라운드트립 realized P&L (ts 오름차순)
+    fees_complete = True
+    mdd = round(drawdown(curve, seed), 2)
     for t in sorted(trades or [], key=lambda x: x.get("ts", "")):
-        tk, side, qty, fill = t.get("tk"), t.get("side"), float(t.get("qty", 0) or 0), float(t.get("fill", 0) or 0)
-        if not tk or qty <= 0:
+        tk, side, qty, fill = t.get("tk"), t.get("side"), t.get("qty"), t.get("fill")
+        if side == "SPLIT":
+            ratio = t.get("split_ratio")
+            if tk and finite(ratio) and ratio > 0:
+                for lot in lots[tk]:
+                    lot[0], lot[1], lot[2] = lot[0] * ratio, lot[1] / ratio, lot[2] / ratio
             continue
+        if not tk or not finite(qty) or not finite(fill) or qty <= 0 or fill <= 0:
+            continue
+        fee = t.get("fee")
+        known_fee = finite(fee) and fee >= 0
+        fees_complete = fees_complete and known_fee
+        fee_per_share = fee / qty if known_fee else 0.0
         if side == "BUY":
-            lots[tk].append([qty, fill])
+            lots[tk].append([qty, fill, fee_per_share])
         elif side == "SELL":
             rem = qty
             while rem > 1e-9 and lots[tk]:
                 lot = lots[tk][0]
                 take = min(rem, lot[0])
-                realized.append(take * (fill - lot[1]))
+                realized.append(take * (fill - lot[1] - lot[2] - fee_per_share))
                 lot[0] -= take
                 rem -= take
                 if lot[0] <= 1e-9:
@@ -240,7 +260,8 @@ def persona_stats(trades, seed, curve):
     n = len(realized)
     if n == 0:
         return {"win_rate": 0.0, "avg_win": 0.0, "avg_loss": 0.0, "profit_factor": None,
-                "expectancy": 0.0, "max_consec_losses": 0, "n_trades": 0, "mdd": 0.0}
+                "expectancy": 0.0, "max_consec_losses": 0, "n_trades": 0, "mdd": mdd,
+                "fees_complete": fees_complete, "pnl_basis": "net" if fees_complete else "known_fees_only"}
     wins = [p for p in realized if p > 0]
     losses = [p for p in realized if p < 0]
     win_rate = round(len(wins) / n * 100, 1)
@@ -252,15 +273,10 @@ def persona_stats(trades, seed, curve):
     for p in realized:
         cur = cur + 1 if p < 0 else 0
         max_consec = max(max_consec, cur)
-    mdd = 0.0
-    peak = None
-    for v in (curve or []):
-        peak = v if peak is None else max(peak, v)
-        if peak:
-            mdd = min(mdd, v / peak - 1.0)
     return {"win_rate": win_rate, "avg_win": avg_win, "avg_loss": avg_loss,
             "profit_factor": profit_factor, "expectancy": expectancy,
-            "max_consec_losses": max_consec, "n_trades": n, "mdd": round(mdd * 100, 2)}
+            "max_consec_losses": max_consec, "n_trades": n, "mdd": mdd,
+            "fees_complete": fees_complete, "pnl_basis": "net" if fees_complete else "known_fees_only"}
 
 
 def norm_curve(curve, seed):
@@ -283,6 +299,21 @@ def running_drawdown(curve):
     return out
 
 
+def backfill_curves(path=None):
+    """dashboard/backfill/*.json → 비교차트용 점선 시리즈. 실험 장부가 아닌 재생 결과라 stats·comparison 엔 안 섞는다."""
+    out = []
+    for f in sorted((Path(path) if path else Path(__file__).resolve().parent / "backfill").glob("*.json")):
+        try:
+            doc = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for name, p in (doc.get("personas") or {}).items():
+            out.append({"name": f"{name}_bt", "label": f"{p.get('label', name)} · 백테스트 {doc.get('start', '')}~{doc.get('end', '')}",
+                        "dates": p.get("dates", []), "ret": norm_curve(p.get("equity", []), p.get("seed")),
+                        "backtest": True})
+    return out
+
+
 def _daily_curve(recs, kind):
     """레코드 → 일봉 equity 곡선. 하루(YYYY-MM-DD)당 마지막 equity(recs 는 ts 오름차순이라 뒤가 최신).
     누적수익률 차트를 실시각(불규칙 스냅샷) 대신 '거래일 1점'으로 그리기 위함. 반환 (dates, vals)."""
@@ -291,12 +322,13 @@ def _daily_curve(recs, kind):
         if r.get("broker") != kind:
             continue
         a = r.get("account")
-        if not (isinstance(a, dict) and a.get("equity") is not None):
+        if not (isinstance(a, dict) and finite(a.get("equity")) and a["equity"] >= 0):
             continue
         ts = r.get("ts", "")
         if len(ts) < 10:
             continue
-        by_day[ts[:10]] = round(float(a["equity"]), 2)   # 같은 날 뒤 레코드가 앞을 덮음 = 그날 종가
+        session = r.get("session") or ts[:10]
+        by_day[session] = round(float(a["equity"]), 2)
     days = sorted(by_day)
     return days, [by_day[d] for d in days]
 
@@ -421,7 +453,8 @@ def read_alerts(n=8):
         if not os.path.exists(p):
             return
         try:
-            lines = open(p, encoding="utf-8").read().splitlines()[-n:]
+            with open(p, encoding="utf-8") as stream:
+                lines = deque(stream, maxlen=n)
         except Exception:
             return
         for ln in lines:
@@ -451,47 +484,35 @@ def read_alerts(n=8):
     return items[:n]
 
 
-# 브로커별 수수료율 — paper 는 토스 패리티 0.1%(run_live/run_intraday, USTRADE_PAPER_FEE_RATE). toss 는 해외주식
-# 거래수수료 0.1%(토스증권 명시). 저널엔 fee 미기록이라 체결가×수량×율로 계산(율은 실제값).
-_COMMISSION = {"paper": float(os.environ.get("USTRADE_PAPER_FEE_RATE") or 0.001), "toss": 0.001}
-_COMMISSION_DEFAULT = 0.001
-_FREE_BELOW = float(os.environ.get("USTRADE_PAPER_FREE_BELOW") or 10.0)   # 명목 이하 무료(PaperBroker 와 동률)
-
-
-def read_fees(broker=None, log_dir=None):
-    """수수료 집계 — FILLED 주문 × 브로커 수수료율. 오늘 / 이번달 / 전체 누적.
-    broker=None : 실 권위 브로커만. broker 지정 : 그 브로커만. log_dir : 페르소나 home/logs.
-    저널에 실 수수료 미기록 → 체결가×수량×수수료율 추정(paper 는 결정론적·정확).
-    """
-    bk = broker if broker is not None else _authoritative_broker()   # None=실 권위 브로커
-    recs = _load_run_recs(include_archive=(broker is not None and log_dir is None), log_dir=log_dir)
-    if not recs:
+def read_fees(broker=None, log_dir=None, experiment_id=None):
+    """실제 기록된 수수료만 합산. 누락된 기간 합계는 None, known_total은 기록분만."""
+    trades = read_trades(n=None, broker=broker, log_dir=log_dir, experiment_id=experiment_id)
+    if not trades:
         return None
-    now = datetime.now()
+    now = datetime.now(_KST)
     today, month = now.strftime("%Y-%m-%d"), now.strftime("%Y-%m")
     agg = {"today": 0.0, "month": 0.0, "total": 0.0,
            "today_n": 0, "month_n": 0, "total_n": 0}
-    for r in recs:
-        if bk is not None and r.get("broker") != bk:
-            continue
-        ts = r.get("ts", "")
-        rate = _COMMISSION.get(r.get("broker", "paper"), _COMMISSION_DEFAULT)
-        for o in r.get("orders") or []:
-            if o.get("status") != "FILLED":
-                continue
-            notional = float(o.get("fill", 0)) * float(o.get("qty", 0))
-            fee = 0.0 if notional <= _FREE_BELOW else notional * rate   # $10 이하 무료(PaperBroker 정책 반영)
-            agg["total"] += fee
-            agg["total_n"] += 1
-            if ts[:7] == month:
-                agg["month"] += fee
-                agg["month_n"] += 1
-            if ts[:10] == today:
-                agg["today"] += fee
-                agg["today_n"] += 1
+    missing = {"today": 0, "month": 0, "total": 0}
+    for trade in trades:
+        ts = _kst_tm(trade.get("ts", ""), "%Y-%m-%d")
+        periods = ["total"] + (["month"] if ts[:7] == month else []) + (["today"] if ts[:10] == today else [])
+        fee = trade.get("fee")
+        for period in periods:
+            if finite(fee) and fee >= 0:
+                agg[period] += fee
+                agg[period + "_n"] += 1
+            else:
+                missing[period] += 1
     for k in ("today", "month", "total"):
         agg[k] = round(agg[k], 2)
-    agg["est"] = True   # 추정치 — 저널 실수수료 미기록
+    agg["est"] = False
+    agg["complete"] = not missing["total"]
+    agg["missing"] = missing
+    agg["known_total"] = agg["total"]
+    for key, count in missing.items():
+        if count:
+            agg[key] = None
     return agg
 
 
@@ -512,45 +533,79 @@ def _load_run_recs(include_archive=False, log_dir=None):
     """runs.jsonl(+옵션 아카이브) 파싱 레코드 리스트, ts 오름차순. 단일 파일은 append 순=ts순이라
     무영향, 두 파일 병합 시 정렬이 시간순 보장. 손상 라인은 건너뜀."""
     files = _runs_paths(log_dir) if include_archive else _runs_paths(log_dir)[:1]
+    files = [str(p) for filename in files
+             for p in sorted((p for p in Path(filename).parent.glob(Path(filename).name + ".*")
+                              if p.suffix[1:].isdigit()), key=lambda p: int(p.suffix[1:]), reverse=True)
+             + [Path(filename)]]
+    signatures = tuple((p, os.stat(p).st_mtime_ns, os.stat(p).st_size)
+                       for p in files if os.path.exists(p))
+    return _parse_run_recs(signatures)
+
+
+@lru_cache(maxsize=24)
+def _parse_run_recs(signatures):
     recs = []
+    summaries = {}
     seen = set()   # 교차파일(runs+archive) 정확일치 dedup — archive 이관 크래시로 두 파일에 잔존해도 이중집계 방지
-    for p in files:
-        if not os.path.exists(p):
-            continue
+    for p, _, _ in signatures:
         try:
-            lines = open(p, encoding="utf-8").read().splitlines()
+            lines = open(p, encoding="utf-8")
         except Exception:
             continue
         for ln in lines:
             ln = ln.strip()
-            if not ln or ln in seen:
+            key = hashlib.sha256(ln.encode()).digest()
+            if not ln or key in seen:
                 continue
-            seen.add(ln)
+            seen.add(key)
             try:
-                recs.append(json.loads(ln))
+                record = json.loads(ln)
+                if record.get("orders") or record.get("selection"):
+                    recs.append(record)  # Never collapse fills, including legacy fee evidence.
+                else:
+                    identity = tuple(record.get(k) for k in ("experiment_id", "broker", "status"))
+                    day = record.get("session") or record.get("ts", "")[:10]
+                    account = record.get("account") or {}
+                    valid_account = isinstance(account, dict) and finite(account.get("equity"))
+                    summary_key = identity + (day, valid_account)
+                    if record.get("ts", "") >= summaries.get(summary_key, {}).get("ts", ""):
+                        summaries[summary_key] = record
             except Exception:
                 pass
+        lines.close()
+    recs.extend(summaries.values())
     recs.sort(key=lambda r: r.get("ts", ""))
     return recs
 
 
-def read_trades(n=40, broker=None, log_dir=None):
+def read_trades(n=40, broker=None, log_dir=None, experiment_id=None, include_actions=False):
     """체결 원장 — FILLED 주문 (시간순 desc).
     broker=None : 실 권위 브로커만(runs.jsonl). broker 지정 : 그 브로커만. log_dir : 페르소나 home/logs."""
     bk = broker if broker is not None else _authoritative_broker()
+    if bk == "paper":
+        from paths import LOG_DIR
+        canonical = load_fills(log_dir or LOG_DIR, experiment_id, include_actions)
+        if canonical is not None:
+            for trade in canonical:
+                trade["tm"] = _kst_tm(trade["ts"], "%m-%d %H:%M")
+            return canonical[:n] if n is not None else canonical
     out = []
     for r in _load_run_recs(include_archive=(broker is not None and log_dir is None), log_dir=log_dir):
         if bk is not None and r.get("broker") != bk:
             continue
+        if experiment_id and (r.get("experiment_id") or "legacy") != experiment_id:
+            continue
         ts, rbk = r.get("ts", ""), r.get("broker", "")
         for o in r.get("orders") or []:
-            if o.get("status") != "FILLED":
+            if o.get("status") not in ("FILLED", "PARTIAL"):
                 continue
             out.append({"ts": ts, "tm": _kst_tm(ts, "%m-%d %H:%M"),
                         "side": o.get("side", ""), "tk": o.get("symbol", ""),
-                        "qty": o.get("qty", 0), "fill": round(float(o.get("fill", 0)), 2), "broker": rbk})
+                        "qty": o.get("filled_qty", o.get("qty", 0)), "fill": o.get("fill", 0),
+                        "fee": o.get("fee"), "session": r.get("session"),
+                        "experiment_id": r.get("experiment_id") or "legacy", "broker": rbk})
     out.sort(key=lambda t: t["ts"], reverse=True)
-    return out[:n]
+    return out[:n] if n is not None else out
 
 
 def _slim_sel(sel):
@@ -698,7 +753,7 @@ def compute_performance(closes):
 
 
 # ───────────────────────── 실 엔진 상태 ─────────────────────────
-def read_engine_state(offline=False, closes=None, broker=None, home=None, ks_namespace=None):
+def read_engine_state(offline=False, closes=None, broker=None, home=None, ks_namespace=None, experiment_id=None):
     """runs.jsonl + killswitch + toss_sleeve 에서 계좌·포지션·정지상태 복원.
 
     broker=None : 실 권위 브로커(runs.jsonl 마지막 account snapshot). broker 지정 : 그 브로커만.
@@ -717,6 +772,13 @@ def read_engine_state(offline=False, closes=None, broker=None, home=None, ks_nam
     recs = _load_run_recs(include_archive=(broker is not None and home is None), log_dir=log_dir)
     if broker is not None:
         recs = [r for r in recs if r.get("broker") == broker]
+    paper_marks, paper_quality = {}, {}
+    if broker == "paper":
+        from paths import LOG_DIR
+        paper_marks, paper_quality = load_marks(log_dir or LOG_DIR, experiment_id)
+        recs = [r for r in recs if (r.get("experiment_id") or "legacy") == paper_quality["experiment_id"]]
+        if not recs and paper_marks:
+            recs = list(paper_marks.values())
     if not recs:
         return None
 
@@ -728,15 +790,23 @@ def read_engine_state(offline=False, closes=None, broker=None, home=None, ks_nam
 
     def _has_acct(r):
         a = r.get("account")
-        return isinstance(a, dict) and a.get("equity") is not None
+        return isinstance(a, dict) and finite(a.get("equity")) and a["equity"] >= 0
 
     snap = next((r for r in reversed(recs) if _has_acct(r)), last)
+    if paper_marks and paper_quality.get("independent"):
+        snap = list(paper_marks.values())[-1]
+    if not _has_acct(snap):
+        return None
     _kind = snap.get("broker", "paper")
     # equity 곡선은 같은 broker 레코드만(자본 스케일 일관).
     equity_curve = [round(float(r["account"]["equity"]), 2) for r in recs
                     if r.get("broker") == _kind and isinstance(r.get("account"), dict)
-                    and "equity" in r["account"]]
+                    and _has_acct(r)]
     _dc_days, _dc_vals = _daily_curve(recs, _kind)   # 일봉 곡선(거래일당 1점 + 날짜)
+    if broker == "paper":
+        _dc_days = list(paper_marks)
+        _dc_vals = [r["account"]["equity"] for r in paper_marks.values()]
+        equity_curve = list(_dc_vals)
     # 보유 = 권위 positions 스냅샷(저널에 broker.get_positions() 가 매 레코드 기록됨) 1차.
     # 없으면(구버전 레코드) 옛 방식 폴백 — 그 런 FILLED 주문 net. 단 후자는 '리밸런스 델타'라
     # steady-state/할트(주문 0건) 런이면 공집합이 돼 보유종목이 화면서 사라지던 버그.
@@ -746,7 +816,7 @@ def read_engine_state(offline=False, closes=None, broker=None, home=None, ks_nam
         for p in positions:
             sym, q, avg = p.get("symbol"), float(p.get("qty", 0) or 0), float(p.get("avg", 0) or 0)
             if sym and q > 1e-9:
-                book[sym] = {"qty": q, "cost": q * avg,
+                book[sym] = {"qty": q, "cost": q * avg, "price": p.get("price"),
                              "stop": p.get("stop"), "target": p.get("target")}   # 보호선(intraday 스냅샷 동봉분)
     else:
         for o in snap.get("orders") or []:
@@ -805,6 +875,8 @@ def read_engine_state(offline=False, closes=None, broker=None, home=None, ks_nam
         if ser:
             pseries[sym] = ser
         last_px = ser[-1] if ser else avg
+        if paper_quality.get("independent") and finite(b.get("price")) and b["price"] > 0:
+            last_px, stale = b["price"], False
         val = b["qty"] * last_px
         invested += b["cost"]
         value_now += val
@@ -828,7 +900,7 @@ def read_engine_state(offline=False, closes=None, broker=None, home=None, ks_nam
     # 장중 움직임(무료피드 ~15분 지연). 라이브 실패·장마감·오프라인이면 통째 skip = 일봉종가/동결
     # equity 폴백(무회귀). total = 휴지현금 + Σ라이브평가 (장중 매매 0 → 현금 불변이 전제).
     live_mtm_failed = False
-    if not offline and book and market_state() == "장중":
+    if not offline and book and not paper_quality.get("independent") and market_state() == "장중":
         lq = live_quotes(list(book.keys()), allow_net=True)
         if lq:
             value_now = 0.0
@@ -850,7 +922,7 @@ def read_engine_state(offline=False, closes=None, broker=None, home=None, ks_nam
             live_mtm_failed = True
 
     # equity 곡선 재구성 — 저널이 빈약(<2점)하면 보유종목 MTM(현금+Σ수량·가격)으로 합성
-    if len(equity_curve) < 2 and book and pseries:
+    if broker != "paper" and len(equity_curve) < 2 and book and pseries:
         minlen = min(len(v) for v in pseries.values())
         if minlen >= 2:
             qmap = {s: v["qty"] for s, v in book.items()}
@@ -920,7 +992,7 @@ def read_engine_state(offline=False, closes=None, broker=None, home=None, ks_nam
     # (value_now-invested). 가격출처가 달라 'total' 과 'Σholdings.value+cash' 가 미세하게 어긋날 수
     # 있으나 소액·근접가격이라 보통 센트 단위. total 은 항상 브로커 진실값을 권위로 유지.
     return {
-        "source": f"broker:{kind}",
+        "source": f"broker:{kind}", "experiment_id": snap.get("experiment_id"),
         "summary": {"total": round(equity, 2), "pnl": round(pnl, 2),
                     "pnlpct": round(pct(value_now, invested), 2) if invested else 0.0,
                     "cash": round(cash, 2), "positions": len(holdings)},
@@ -939,6 +1011,7 @@ def read_engine_state(offline=False, closes=None, broker=None, home=None, ks_nam
         "acct_error": bool(last.get("acct_error")),       # 마지막 런 계좌조회 실패(잔고 표시가 구값일 수 있음)
         "sleeve": {"managed": managed, "pending": pending, "protected": protected},
         "risk": risk,
+        "_marks": paper_marks, "valuation_quality": paper_quality,
     }
 
 
@@ -969,6 +1042,39 @@ def _persona_homes():
     return [(n, found[n]) for n in names]
 
 
+def persona_roster(homes, observed):
+    """Registration is independent of valuation availability; never invent an account."""
+    from personas import PERSONAS
+    from experiment import runtime_home
+    found, valued = dict(homes), {p["name"] for p in observed}
+    result = []
+    for name in dict.fromkeys([*PERSONAS, *found, *valued]):
+        meta, home = PERSONAS.get(name, {}), found.get(name)
+        if name in valued:
+            availability, reason = "available", "평가 데이터 있음"
+        elif home is None:
+            availability, reason = "home_missing", "서버에서 페르소나 데이터 폴더를 찾지 못했습니다."
+        else:
+            availability = "valuation_missing"
+            reason = ("새 실험의 유효한 계좌 평가를 아직 읽을 수 없습니다. 이전 기록은 합치지 않습니다."
+                      if runtime_home(Path(home), name).exists() else "유효한 계좌 평가를 아직 읽을 수 없습니다.")
+        item = {"name": name, "label": meta.get("label", name), "availability": availability, "reason": reason}
+        if home and name not in valued:
+            from paper_observation import read_initial_balance
+            active = runtime_home(Path(home), name)
+            try:
+                manifest = json.loads((active / "state" / "experiment.json").read_text(encoding="utf-8"))
+                initial = read_initial_balance(active, name, manifest)
+            except (OSError, ValueError, TypeError):
+                initial = None
+            if initial:
+                item["initial_balance"] = {"as_of": initial["ts"], "cash": initial["account"]["cash"],
+                                           "equity": initial["account"]["equity"], "experiment_id": initial["experiment_id"]}
+                item["reason"] = "초기 현금 잔고 확인 · 첫 거래일 평가 대기 (성과 집계 제외)"
+        result.append(item)
+    return result
+
+
 def read_persona(name, home, closes=None, offline=False):
     """페르소나 모의계좌 1종 — 격리 home(<home>/logs·state)에서 요약·보유·거래·수수료·저널 복원.
     수익률 = equity/시드자본 - 1 (시드는 personas.py 권위, 없으면 MTM pnlpct 폴백)."""
@@ -977,24 +1083,38 @@ def read_persona(name, home, closes=None, offline=False):
         meta = _p.PERSONAS.get(name, {})
     except Exception:
         meta = {}
+    from experiment import runtime_home
+    active_home = runtime_home(Path(home), name)
+    if active_home.exists():
+        home = active_home
+    try:
+        manifest = json.loads((Path(home) / "state" / "experiment.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        manifest = {}
     st = read_engine_state(offline=offline, closes=closes, broker="paper",
-                           home=home, ks_namespace=f"paper_{name}")
+                           home=home, ks_namespace=f"paper_{name}", experiment_id=manifest.get("experiment_id"))
     if not st:
         return None
     log_dir = os.path.join(str(home), "logs")
+    marks, quality = st["_marks"], st["valuation_quality"]
+    trades = read_trades(n=None, broker="paper", log_dir=log_dir, experiment_id=quality["experiment_id"], include_actions=True)
     summ = st["summary"]
-    seed = float(meta.get("cash") or 0) or None
+    seed = float(manifest.get("seed") or meta.get("cash") or 0) or None
     ret = round((summ["total"] / seed - 1) * 100, 2) if seed else summ.get("pnlpct", 0.0)
     return {
         "name": name, "label": meta.get("label", name), "strategy": meta.get("strategy", ""),
+        "experiment": manifest, "experiment_id": quality["experiment_id"], "valuation_quality": quality,
+        "execution_quality": load_execution(log_dir, quality["experiment_id"]),
+        "_marks": marks, "_all_trades": trades,
+        "stats": persona_stats(trades, seed, [r["account"]["equity"] for r in marks.values()]),
         "seed": seed, "ret": ret, "intraday": st.get("intraday", False),
         "daily_pnl_pct": st.get("daily_pnl_pct"),   # 장중 당일손익(snapshot daily_pnl 기반) — 패널 표출용
         "summary": summ, "holdings": st["holdings"], "equity_curve": st.get("equity_curve", []),
         "curve": st.get("curve_v", []),              # 누적 수익률 차트 — 일봉(거래일 1점)
         "curve_dates": st.get("curve_d", []),        # 위 곡선의 날짜(YYYY-MM-DD) — x축 라벨용
         "halted": st.get("halted"), "status": st.get("status"), "ts": st.get("ts", ""),
-        "trades": read_trades(broker="paper", log_dir=log_dir),
-        "fees": read_fees(broker="paper", log_dir=log_dir),
+        "trades": [t for t in trades if t["side"] in ("BUY", "SELL")][:40],
+        "fees": read_fees(broker="paper", log_dir=log_dir, experiment_id=quality["experiment_id"]),
         "decisions": read_decisions(broker="paper", log_dir=log_dir),
     }
 
@@ -1043,6 +1163,10 @@ def read_trade_feed(n=40):
                               "reason": (r.get("reason") or "")[:80], "kind": "장중"})
 
     for nm, home in _persona_homes():
+        from experiment import runtime_home
+        active = runtime_home(Path(home), nm)
+        if active.exists():
+            home = active
         _from_home(os.path.join(str(home), "logs"), nm)
     _from_home(None, "실계좌")   # 전역 LOG_DIR(실계좌/기본 home) — live 미가동이면 자연히 빈 기여
     items.sort(key=lambda x: x["ts"], reverse=True)
@@ -1244,12 +1368,21 @@ STATIC_NEWS = [
 
 
 # ───────────────────────── 메인 ─────────────────────────
+def account_source_label(port):
+    if not port['source'].startswith('broker'):
+        return '시뮬레이션'
+    if port.get('kind') == 'paper':
+        if not port.get('experiment_id'):
+            return '이전 모의장부 · 현재 성과 아님 · ' + str(port.get('session') or '일자 미확인')
+        return '모의 계좌'
+    return '실 계좌 · ' + str(port.get('kind', ''))
+
+
 def build(offline=False, sim=False):
     """대시보드 데이터 dict 생성 (파일 안 씀 — server.py 가 직접 호출)."""
-    closes = load_closes(allow_net=not offline)
-    if not closes:
-        raise RuntimeError(f"캐시 CSV 없음: {CACHE}")   # 라이브러리 경로 — BaseException(SystemExit)은 서버 핸들러가 못 잡아 폰 빈화면
-    as_of = max(s.index.max() for s in closes.values())
+    frames = load_ohlcv(allow_net=not offline)
+    closes = {t: df["Close"].dropna() for t, df in frames.items()}
+    as_of = max((s.index.max() for s in closes.values()), default=None)
 
     # ── 스캐너: 모멘텀 복합점수 ──
     rows = []
@@ -1271,7 +1404,6 @@ def build(offline=False, sim=False):
 
     # ── 다축 스캐너: 거래량급증 / 52주신고가 근접 / 급등(5일) — OHLCV 프레임 기반 ──
     # 컴포짓 단일랭킹(radar)이 못 잡는 축. 같은 item 스키마 + note(축 지표) 로 radarItem 재사용.
-    frames = load_ohlcv(allow_net=not offline)
     by_tk = {x["tk"]: x for x in rows}
     for t, df in frames.items():
         x = by_tk.get(t)
@@ -1322,15 +1454,18 @@ def build(offline=False, sim=False):
     if port is None:
         port = sim_portfolio(rows, closes)
 
+    src_label = account_source_label(port)
+
     # ── 모의거래(paper) — 페르소나 3종(버핏·우드·오닐), 격리 home 별로. 실거래와 독립. ──
     persona_list = []
-    for nm, home in _persona_homes():
+    discovered_homes = _persona_homes()
+    for nm, home in discovered_homes:
         pp = read_persona(nm, home, closes=closes, offline=offline)
         if pp:
             persona_list.append(pp)
     paper = {"personas": persona_list} if persona_list else None
     # 폴백 — 페르소나 home 이 아직 없으면(로컬/미설정) 대시보드 자체 home 의 paper 기록을 단일 항목으로.
-    if paper is None:
+    if paper is None and not discovered_homes:
         pst = read_engine_state(offline=offline, closes=closes, broker="paper")
         if pst:
             paper = {"personas": [{
@@ -1345,12 +1480,36 @@ def build(offline=False, sim=False):
                 "fees": read_fees(broker="paper"),
                 "decisions": read_decisions(broker="paper"),
             }]}
+    if paper is None:
+        paper = {"personas": []}
+    paper["roster"] = persona_roster(discovered_homes, paper["personas"])
     if paper:   # F1 페르소나 비교(개요 라인차트+리더보드) — 이미 만든 personas 리스트의 순수 후가공, 재조회 없음
         paper["curves"] = [{"name": p["name"], "label": p["label"], "dates": p.get("curve_dates", []),
                             "ret": norm_curve(p.get("curve", []), p.get("seed"))} for p in paper["personas"]]
+        paper["curves"] += backfill_curves()   # 결함 기간 백테스트(점선) — research/chartist_backfill.py 산출물
         paper["stats"] = [{"name": p["name"], "label": p["label"],
-                           **persona_stats(p.get("trades", []), p.get("seed"), p.get("curve", []))}
+                           **(p.get("stats") or persona_stats(p.get("trades", []), p.get("seed"), p.get("curve", [])))}
                           for p in paper["personas"]]
+        paper["comparison"] = compare_paper(paper["personas"])
+        paper["comparison"]["readiness"] = comparison_readiness(paper["personas"], paper["comparison"])
+        valued_names = {p["name"] for p in paper["personas"]}
+        paper["comparison"]["readiness"] += comparison_readiness(
+            [r for r in paper["roster"] if r["name"] not in valued_names], paper["comparison"])
+        from paths import STATE_DIR as _paper_state
+        try:
+            paper["health"] = json.loads((_paper_state / "paper_health.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            paper["health"] = {"as_of": None, "personas": [], "reason": "감시 결과 없음"}
+        health_by_name = {h["name"]: h for h in paper["health"].get("personas", [])}
+        for p in paper["personas"]:
+            p["health"] = health_by_name.get(p["name"]) or {
+                "name": p["name"], "status": "legacy" if not p.get("experiment") else "unknown",
+                "reason": ("이전 실험 기록 · 새 실험 관측 대기" if not p.get("experiment") else
+                           "유효하지 않은 평가 세션 있음" if p.get("valuation_quality", {}).get("invalid_sessions") else "감시 결과 없음"),
+                "last_session": (p.get("curve_dates") or [None])[-1], "quote_age_seconds": None,
+                "reconcile_ok": None, "experiment_id": p.get("experiment_id", "legacy")}
+            p.pop("_marks", None)
+            p.pop("_all_trades", None)
         # ── SPY 벤치마크 곡선 — 비교차트 오버레이. 기준=페르소나 최초 시작일의 SPY 종가(0%). ──
         _spy = closes.get("SPY")
         if _spy is None:   # 스캔 유니버스에 SPY 없는 캐시(VM) — 개별 로드 폴백(캐시됨, 온라인 1회 다운로드)
@@ -1403,13 +1562,13 @@ def build(offline=False, sim=False):
                                    else f"유니버스 {len(rows)}종목 중 {above}개만 20일선 위 — 추세 폭 약함")})
 
     # ── 뉴스: 라이브 → 폴백 ──
-    news, news_live = STATIC_NEWS, False
+    news, news_live = [], False
     if not offline:
         try:
             tks = [r["tk"] for r in radar[:4]] + ["SPY"]
             news, news_live = _timeout(lambda: live_news(tks), 10), True
         except Exception as e:
-            print(f"   [뉴스] 라이브 실패 → 샘플 폴백 ({type(e).__name__})")
+            print(f"   [뉴스] 라이브 실패 → 미수신 ({type(e).__name__})")
 
     # ── Strategy / Control ──
     spy = closes.get("SPY")
@@ -1417,7 +1576,7 @@ def build(offline=False, sim=False):
     # pnl 은 stale(가격결손) 종목서 None — 승리 미판정으로 취급(None > 0 TypeError 방지).
     win = round(sum(1 for h in port["holdings"] if (h["pnl"] or 0) > 0) / max(1, len(port["holdings"])) * 100)
     strategy = [
-        {"name": "RS Momentum" if port["source"] == "simulated" else f"Live · {port['kind']}",
+        {"name": "RS Momentum" if port["source"] == "simulated" else src_label,
          "ret": port["summary"]["pnlpct"],
          "line": (f"실현 $0 · 평가 {port['summary']['pnl']:+,.0f}" if port["source"] == "simulated"
                   else f"세션 {port.get('session','')} · 당일 {port.get('daily_pnl_pct',0):+.2f}%"),
@@ -1471,7 +1630,6 @@ def build(offline=False, sim=False):
     }
 
     state = market_state()
-    src_label = ("실 계좌 · " + port["kind"]) if port["source"].startswith("broker") else "시뮬레이션"
     risk = port.get("risk")
     if risk:   # F2 — 한도 근접도(가드레일 프록시미티). 시뮬(risk=None)은 스킵.
         def _prox(g):
@@ -1482,13 +1640,13 @@ def build(offline=False, sim=False):
     data = {
         "meta": {
             "title": "AI 미국주식 자동매매", "subtitle": "Quant + AI · 모멘텀 자동매매",
-            "state": state, "as_of": as_of.strftime("%m/%d"),
+            "state": state, "as_of": as_of.strftime("%m/%d") if as_of is not None else "자료 없음",
             # %z(+0900) 로 TZ 명시 — 라벨 없으면 ET 거래일(as_of)과 혼동. astimezone=호스트 로컬TZ.
             "generated_at": datetime.now(_KST).strftime("%Y/%m/%d %H:%M:%S %z"), "currency": "$",
             "source": port["source"], "source_label": src_label,
             "live_index": mkt_live, "live_news": news_live,
             "delay_note": (f"포트폴리오={src_label} · 지수={'라이브' if mkt_live else '내부지표'} · "
-                           f"뉴스={'라이브' if news_live else '샘플'} · 스캔 as of {as_of.strftime('%Y-%m-%d')}"),
+                           f"뉴스={'라이브' if news_live else '미수신'} · 스캔 as of {as_of.strftime('%Y-%m-%d') if as_of is not None else '자료 없음'}"),
             "protected": port.get("protected", []),
         },
         "summary": port["summary"], "strategy": strategy, "market": market, "insights": insights,
@@ -1498,7 +1656,7 @@ def build(offline=False, sim=False):
         "ai": ai, "news": news, "control": control, "alerts": read_alerts(),
         "reconcile": port.get("reconcile"), "sleeve": port.get("sleeve"),
         "risk": risk, "trades": read_trades(), "paper": paper,
-        "performance": compute_performance(closes), "next_session": next_session_iso(),
+        "performance": None if offline else compute_performance(closes), "next_session": next_session_iso(),
         "decisions": decisions, "fees": read_fees(),
         "drawdown_curve": running_drawdown(port.get("equity_curve", [])),   # F2 — 메인 계좌 드로다운 미니차트
         "audit": read_alerts(60),   # F4 — 감사 히스토리(런/청산/패닉 저널, 60건)
@@ -1590,7 +1748,7 @@ def symbol_intraday(tk, rng):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--offline", action="store_true", help="네트워크 미사용(지수=내부지표, 뉴스=샘플)")
+    ap.add_argument("--offline", action="store_true", help="네트워크 미사용(지수=내부지표, 뉴스=미수신)")
     ap.add_argument("--sim", action="store_true", help="포트폴리오 강제 시뮬(실 저널 무시)")
     args = ap.parse_args()
     data = build(offline=args.offline, sim=args.sim)

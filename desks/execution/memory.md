@@ -143,8 +143,72 @@ _근거: VM C:\ustrade-paper-wood\logs\runs.jsonl 2026-08-12 status=tripped equi
 
 ### 2026-08-28 [hazard]
 
-DESKTOP-88ESLUA(노트북)에 pre-T0 페르소나 태스크 ustrade-paper-{buffett,oneil,wood}(SYSTEM principal)가 T0 마이그레이션(2026-08-09 PC→VM) 때 안 꺼진 채 2026-07-24~08-28 VM과 병행 실행 — 로컬 북 22~26런 누적. 당시 UsPaperLive/UsPaperWatch(§B PC 태스크)만 Disable했고 페르소나 태스크는 누락. 결과: FMP 무료티어 이중소비 + VM 권위 페르소나 북과 분기(대시보드 오독 위험). §B(ustrade-data)는 이 머신 미실행이라 오염 0. 2026-08-28 3종 Disable + 북 C:\ustrade-paper-_archive_20260828 아카이브.
+<laptop>(노트북)에 pre-T0 페르소나 태스크 ustrade-paper-{buffett,oneil,wood}(SYSTEM principal)가 T0 마이그레이션(2026-08-09 PC→VM) 때 안 꺼진 채 2026-07-24~08-28 VM과 병행 실행 — 로컬 북 22~26런 누적. 당시 UsPaperLive/UsPaperWatch(§B PC 태스크)만 Disable했고 페르소나 태스크는 누락. 결과: FMP 무료티어 이중소비 + VM 권위 페르소나 북과 분기(대시보드 오독 위험). §B(ustrade-data)는 이 머신 미실행이라 오염 0. 2026-08-28 3종 Disable + 북 C:\ustrade-paper-_archive_20260828 아카이브.
 
-_근거: 2026-08-28 실측 DESKTOP-88ESLUA — C:\ustrade-paper-*\logs\runs.jsonl(oneil 마지막 08-28 06:26) + 승격 Get-ScheduledTask_
+_근거: 2026-08-28 실측 <laptop> — C:\ustrade-paper-*\logs\runs.jsonl(oneil 마지막 08-28 06:26) + 승격 Get-ScheduledTask_
 
 **규칙: 머신 마이그레이션 시 §B 태스크뿐 아니라 ustrade-paper-* 페르소나 태스크도 구머신에서 Disable 확인. 구머신 C:\ustrade-paper-*\logs\runs.jsonl mtime로 병행실행 잔재 주기 점검.**
+
+### 2026-10-06 [rejected]
+
+paper fleet 경보가 5분마다 수백 건 재발송 — 지문에 변동 숫자(stale raw minute 232s) 포함 + 1틱 시세 플랩을 즉시 경보 + 장중 ts(naive 로컬)를 판정기가 거부해 영구 invalid_intraday_timestamp + paper_watch 가 v3 경로 runs.jsonl 안 읽어 매일 결번 오경보
+
+_근거: 2026-10-06 텔레그램 수백 건, 커밋 d42700d_
+
+**규칙: 경보 dedup 지문에는 숫자·시각 금지. 이상은 2틱 지속 후 경보, 회복은 1회. 기록 경로가 바뀌면(experiments/<version>) 감시 쪽 경로도 같은 커밋에서 바꾼다. 같은 필드를 쓰는 쪽과 읽는 쪽의 ts 포맷을 테스트로 묶는다.**
+
+### 2026-10-06 [rejected]
+
+paper_observation.py 수정을 main 에 push → VM autopull 적용 즉시 11개 페르소나 전부 'Experiment settings/code changed' 로 정지(09:16Z~09:31Z). experiment.code_identity() 가 루트 *.py·broker·strategies·engines·tools/paper_service.py 전체를 해시하므로 관측·알림 코드 변경도 실험 무효
+
+_근거: 2026-10-06 d42700d → 2ddbb8b 복원_
+
+**규칙: 루트 *.py / broker / strategies / engines / tools/paper_service.py 를 건드리는 커밋은 push 전에 USTRADE_EXPERIMENT_VERSION 범프 결정(사람)을 먼저 받는다. 범프 없이 push 금지. 해시 밖(dashboard/ tools/ research/ tests/)만 즉시 배포 가능**
+
+### 2026-10-13 [rejected]
+
+v3-3 평가 시세 15분 허용 수정이 두 게이트 중 하나만 바꿨다: paper_workflow 가 market.quote(max_age=900) 로 받은 시세를 observe(max_age_seconds=180) 가 다시 거부해 저거래 보유종목(L·FRT·ATO·AEE·ED) 평가가 장중 내내 invalid, fleet 경보가 시간마다 재발. 테스트의 가짜 Market.quote 가 max_age 인자를 안 받아 observe 경로가 처음부터 invalid 였는데도 아무 단언이 없어 못 잡았다
+
+_근거: 2026-10-13 VM valuations.jsonl(buffett 27/144, buffett_v2 21/144 invalid) · paper_workflow.py:191-193 · 커밋 5287083_
+
+**규칙: 같은 한도를 두 곳이 검사하면 한 커밋에서 둘 다 바꾸고, 통과해야 할 값(예: 400s 시세 → valid)을 끝단 산출물(valuations.jsonl)에서 단언하는 테스트를 같이 넣는다**
+
+### 2026-10-28 [rejected]
+
+장중 누적DD 가드만 추가하면 공유 장부의 일일 집행이 정지를 우회해 재매수하고 장중이 다시 청산할 수 있다. 독립 검수에서 재현되어 배포를 보류하고 paper_workflow의 집행 전 정지·소유권 확인을 추가했다.
+
+_근거: 2026-10-28 독립 검수 및 tests/tests_audit_repairs.py_
+
+**규칙: 공유 장부 위험정지 수정은 장중 정지→일일 집행 BUY 0건과 다음날 정지 유지까지 통합 검증한다.**
+
+### 2026-10-28 [rejected]
+
+독립 검수에서 아카이브가 최신 계좌 요약을 덮는 회귀와 장중 전용 manifest daily_run 기본값 오류를 재현했다.
+
+_근거: 2026-10-28 독립 검수 및 tests/tests_audit_repairs.py_
+
+**규칙: 병합 요약은 파일 순서 아닌 시각으로 선택하고 실제 페르소나 manifest를 비교 게이트까지 통합 검증한다.**
+
+### 2026-10-28 [rejected]
+
+PC 비교표에서 halted 또는 reconcile_ok=false여도 health.status=ok이면 정상 관측을 함께 표시할 수 있었다.
+
+_근거: 2026-10-28 independent UI review James_
+
+**규칙: 페르소나 상태 라벨은 halted, reconcile_ok=false, attention을 정상보다 먼저 판정하고 상충 입력을 검증한다.**
+
+### 2026-10-30 [hazard]
+
+새 실험 T0(paper-v3-10, 세션 10-29) 첫날 buffett·buffett_v2 가 $100k 신규 매수를 저거래 유틸리티(L·ATO·ED·AEE·DUK / FRT·LNT)에 넣으면서, 틱(5분)당 직전 완결 분봉 거래량의 1% 참여 한도(paper_workflow participation_rate=.01)와 체결 시세 180s 한도 때문에 13:30~19:30Z 6시간 동안 error 28·partial 44 런을 내고 19:30Z 에 ok 로 완결. fleet 경보는 error↔partial 교대로 지문이 바뀌어 60분 쿨다운마다 재발(KST 23:00~02:45 4건), 회복 경보 04:35. 장애가 아니라 체결 모델의 예정된 분할 진입 — 단 그 동안 장부는 목표 노출 미달
+
+_근거: VM C:\ustrade-paper-buffett{,_v2}\experiments\paper-v3-10\logs\runs.jsonl 2026-10-29 · broker/paper.py:157-188 · paper_workflow.py:144 · paper_observation.py:389-390_
+
+**규칙: 버전 범프·주간 재선정으로 저거래 종목 신규 진입이 큰 날은 buffett 계열 run_error/run_partial 경보를 체결 진행으로 먼저 판독한다 — 같은 세션 안에서 ok 로 끝났는지 runs.jsonl 로 확인 후, 장 마감까지 ok 가 없을 때만 장애로 다룬다**
+
+### 2026-11-19 [hazard]
+
+yfinance 1분봉이 장중에 전 종목 동시에 멈출 수 있다(2026-11-18 ET 10:51~마감, 대형주 포함, 다음날엔 전 봉 복구). 단일 시세원 평가는 5시간 invalid 경보가 됐다. 토스 스팟은 같은 시각 정상.
+
+_근거: 2026-11-18 VM valuations.jsonl 13장부, chartist 장중 COIN·AMAT 체결; paper-v3-12_
+
+**규칙: 장중 평가는 RawMarket.mark(분봉 실패→토스 스팟, source=toss_spot_fallback)로만 하고, 체결 quote(180s)는 폴백하지 않는다**

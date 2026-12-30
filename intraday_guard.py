@@ -15,6 +15,8 @@
 실거래 봇 GuardConfig 와 별개(장중 paper 전용). 한도는 personas 의 intraday_cfg 권위.
 """
 import time
+import math
+from pathlib import Path
 
 # 전일 마감 equity 를 다음 세션 baseline 으로 승계하는 최대 달력일 간격(B7). 금~월 3일·연휴 4일까지만
 # 인정 — 더 오래 안 돈 뒤(장기 정지·머신 오프)의 값을 쓰면 *다일 누적손실*이 하루 한도로 오트립된다.
@@ -33,7 +35,12 @@ class IntradayGuard:
         self.max_deploy = float(cfg.get("max_deploy", 1.0))
         self.now_fn = now_fn
         self.state_file = state_file
-        self.today = today        # 세션 날짜 키(ET) — 다른 날 레코드는 무시(신규 seed)
+        self.today = today        # 세션 날짜 키(ET); 누적 HWM/영속 정지는 날짜와 무관
+        self.hwm = None
+        self.halt_kind = ""
+        self._state_fault = False
+        from broker.guardrail import GuardConfig
+        self.max_total_drawdown = GuardConfig().max_total_drawdown
         self.trades = 0
         self.halted = False
         self.ks_halted = False    # 외부 킬스위치(일1런 namespace·수동 HALT) 트립 — 비영속(장중루프가 읽기만)
@@ -51,29 +58,30 @@ class IntradayGuard:
 
     # ── 영속(재시작 내구) ─────────────────────────────────────────────────────
     def _load(self):
-        """state_file 의 *오늘* 레코드만 복원 — halt 래치·baseline·회전수·매수시각. 다른 날·손상·미존재는
-        무시(신규 seed). day_start_equity 는 당일 첫 기록값을 보존해 재시작이 baseline 을 끌어내리지 않게 함."""
+        """당일 회전·기준액과 날짜를 넘는 HWM/영속 정지를 복원. 손상은 매수를 차단한다."""
         if not self.state_file:
             return
         import json
         import sys
         from pathlib import Path
         p = Path(self.state_file)
+        if p.with_suffix(".halt").exists():
+            self.halted, self.halt_kind, self._state_fault = True, "state_error", True
+            return
         if not p.exists():
             return
         try:
             d = json.loads(p.read_text(encoding="utf-8"))
-            if self.today is not None and d.get("date") != self.today:
-                self.carry_equity = self._carry_from(d)  # 전일 마감 equity 만 승계(갭 baseline, B7)
-                return                                  # 다른 날 레코드 — 그 외는 신규 seed
             # 전부 로컬에 파싱 성공 후에야 self 에 일괄 대입(all-or-nothing) — 중간 필드 손상이 halt
             # 래치만 떨궈 baseline·정지가 반쪽 복원되는 정합붕괴 방지(paper._load 와 동일 패턴).
             import math
             dse = d.get("day_start_equity")
             new_dse = float(dse) if dse is not None else None
             if new_dse is not None and not math.isfinite(new_dse):
-                raise ValueError("non-finite day_start_equity")   # nan/inf 손상 → 신규 seed(검증 완성)
-            new_halted = bool(d.get("halted", False))
+                raise ValueError("non-finite day_start_equity")   # 손상 상태는 신규 위험 차단
+            if not isinstance(d.get("halted", False), bool):
+                raise ValueError("invalid halted flag")
+            new_halted = d.get("halted", False)
             new_trades = int(d.get("trades", 0))
             new_lbt = {str(k): float(v) for k, v in (d.get("last_buy_ts") or {}).items()}
             new_let = {str(k): float(v) for k, v in (d.get("last_exit_ts") or {}).items()}
@@ -83,12 +91,44 @@ class IntradayGuard:
                 raise ValueError("non-finite last_equity")
             new_pe, new_pn = int(d.get("prot_exits", 0)), float(d.get("prot_notional", 0.0))
             new_cn = float(d.get("churn_notional", 0.0))
+            hw = d.get("hwm")
+            new_hw = float(hw) if hw is not None else max(new_dse or 0, new_le or 0) or None
+            nums = [new_pn, new_cn, *new_lbt.values(), *new_let.values()]
+            if any(not math.isfinite(v) or v < 0 for v in nums) or new_trades < 0 or new_pe < 0:
+                raise ValueError("invalid counters")
+            if new_hw is not None and (not math.isfinite(new_hw) or new_hw <= 0):
+                raise ValueError("invalid high water mark")
+            if new_dse is not None and new_dse <= 0:
+                raise ValueError("invalid baseline")
+            self.hwm = new_hw
+            self.halt_kind = d.get("halt_kind") or ("daily_loss" if new_halted else "")
+            if self.halt_kind not in ("", "daily_loss", "total_drawdown", "state_error", "bad_equity"):
+                raise ValueError("invalid halt kind")
+            if self.today is not None and d.get("date") != self.today:
+                self.carry_equity = self._carry_from(d)
+                self.halted = new_halted and self.halt_kind != "daily_loss"
+                if not self.halted:
+                    self.halt_kind = ""
+                return
             self.day_start_equity, self.halted, self.trades, self.last_buy_ts, self.last_exit_ts = \
                 new_dse, new_halted, new_trades, new_lbt, new_let
             self.last_equity = new_le
             self.prot_exits, self.prot_notional, self.churn_notional = new_pe, new_pn, new_cn
         except Exception as e:
-            print(f"[intraday_guard] 상태 로드 실패(신규 seed) {p}: {e!r}", file=sys.stderr)
+            self._fault(p, e)
+
+    def _fault(self, path, error):
+        """Preserve suspect state; a persistent marker blocks risk after restart too."""
+        import sys
+        self.halted, self.halt_kind, self._state_fault = True, "state_error", True
+        marker = Path(path).with_suffix(".halt")
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        with marker.open("w", encoding="utf-8") as stream:
+            import os
+            stream.write("Intraday risk state requires manual recovery: " + type(error).__name__)
+            stream.flush()
+            os.fsync(stream.fileno())
+        print(f"[intraday_guard] 상태 오류 — 신규진입 차단 {path}: {error!r}", file=sys.stderr)
 
     def _carry_from(self, d: dict):
         """직전 세션 레코드에서 *마감 equity* 만 승계(B7) — 오버나이트 보유(livermore_swing·oneil·wood)의
@@ -107,7 +147,7 @@ class IntradayGuard:
 
     def _save(self):
         """상태전이(seed·halt 래치·체결) 시에만 원자적·내구 저장(paper._save 패턴). state_file 없으면 no-op."""
-        if not self.state_file:
+        if not self.state_file or self._state_fault:
             return
         import json
         import os
@@ -119,25 +159,26 @@ class IntradayGuard:
             p.parent.mkdir(parents=True, exist_ok=True)
             data = {"date": self.today, "day_start_equity": self.day_start_equity,
                     "halted": self.halted, "trades": self.trades,
+                    "hwm": self.hwm, "halt_kind": self.halt_kind,
                     "last_equity": self.last_equity,          # 다음 세션 baseline 앵커(B7)
                     "prot_exits": self.prot_exits, "prot_notional": self.prot_notional,
                     "churn_notional": self.churn_notional,    # 회전 계측(B10, 관측 전용)
                     "last_buy_ts": self.last_buy_ts, "last_exit_ts": self.last_exit_ts}
             tmp = f"{p}.{os.getpid()}.tmp"
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f)
+                json.dump(data, f, allow_nan=False)
                 f.flush()
                 os.fsync(f.fileno())
             from paths import atomic_replace
             if not atomic_replace(tmp, str(p)):
-                print(f"[intraday_guard] 상태 교체 실패(다음 재시작 stale) {p}", file=sys.stderr)
+                raise OSError("guard atomic replace failed")
         except Exception as e:
             if tmp:
                 try:
                     os.remove(tmp)
                 except OSError:
                     pass
-            print(f"[intraday_guard] 상태 저장 실패 {p}: {e!r}", file=sys.stderr)
+            self._fault(p, e)
 
     def seed_day_start(self, equity):
         """일중손실 baseline seed(루프 기동 시 1회). 미설정일 때만(복원된 baseline 보존).
@@ -147,9 +188,12 @@ class IntradayGuard:
         오버나이트 갭 손실이 가드 밖으로 빠진다 — 스윙(livermore_swing)·일1런 보유(oneil/wood)가 그 대상.
         eod_flatten 페르소나는 마감이 flat 이라 두 값이 사실상 같아 동작 불변(청산 누락 시에만 갭 포착)
         → 페르소나 분기 없이 일관 적용."""
+        if self._state_fault:
+            return
         base = self.carry_equity or equity
-        if self.day_start_equity is None and base and base > 0:
+        if self.day_start_equity is None and base and math.isfinite(base) and base > 0:
             self.day_start_equity = float(base)
+            self.hwm = max(self.hwm or 0, float(base))
             if equity and equity > 0:
                 self.last_equity = float(equity)
             self._save()
@@ -157,13 +201,18 @@ class IntradayGuard:
     def mark_equity(self, equity):
         """현재 equity 관측 기록(스냅샷 주기 호출) — *다음 세션* baseline 앵커 원천(B7). 매매 판단 무관.
         값이 변할 때만 영속(분당 최대 1회 — 이미 분당 스냅샷 append 가 도는 경로라 증분 I/O 무시가능)."""
-        if not equity or equity <= 0:
+        if self._state_fault:
             return
-        eq = float(equity)
-        if self.last_equity is not None and abs(self.last_equity - eq) < 1e-9:
-            return
-        self.last_equity = eq
-        self._save()
+        before = (self.last_equity, self.hwm, self.halted, self.halt_kind)
+        if equity is None or not math.isfinite(equity) or equity <= 0:
+            self.halted, self.halt_kind = True, "bad_equity"
+        else:
+            self.last_equity = float(equity)
+            self.hwm = max(self.hwm or equity, equity)
+            if equity <= self.hwm * (1 - self.max_total_drawdown):
+                self.halted, self.halt_kind = True, "total_drawdown"
+        if before != (self.last_equity, self.hwm, self.halted, self.halt_kind):
+            self._save()
 
     def turnover_summary(self) -> dict:
         """하루 회전 요약(계측 전용 — 어떤 차단에도 안 쓰임, B10). 보호청산은 회전캡 면제라(캡에 걸려
@@ -186,10 +235,12 @@ class IntradayGuard:
         if self.day_start_equity is None and eq:
             self.seed_day_start(eq)                        # baseline 첫 기록(전일마감 앵커 우선) → 재시작 내구
 
+        self.mark_equity(eq)
+
         # 1) 일중 최대손실 → 정지. 정지 후엔 보호청산만 허용(탈출 보장).
         if not self.halted and eq and self.day_start_equity \
                 and eq <= self.day_start_equity * (1 - self.max_loss):
-            self.halted = True
+            self.halted, self.halt_kind = True, "daily_loss"
             self._save()                                   # 정지 래치 → 재시작에도 정지 유지
         # 1-b) 외부 킬스위치(일1런 killswitch.paper_<persona> · 수동 HALT) — 장중루프는 *읽기만* 하고
         #      여기서 소비. 일1런의 "halted → orders 0" 과 달리 보호청산은 계속 허용(장중은 보유가

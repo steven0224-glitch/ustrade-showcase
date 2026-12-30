@@ -11,6 +11,9 @@
             선정 외 다이얼은 buffett 과 동일값 — 성과差가 선정 로직에서만 나오게 통제.
   wood    — live_select_wood (파괴성장 프록시: 고P/S·저배당·모멘텀, FMP)
   oneil   — canslim (A엔진 CANSLIM 성장 — 봇 실거래 전략, paper 로도 검증)
+  opus    — llm/daily.py (Claude Opus 5.5 가 가격·차트(PNG)·펀더·뉴스·실적·거시 패킷을 읽고 종목·비중 결정,
+            2026-10-29 신설, paper-v3-9 확장). 모델은 선정만, 사이징·레짐·킬스위치는 코드. 호출 실패·예산 소진은
+            폴백 없이 skip(보유 유지). 장중 깨우기 2회(llm_intraday)는 llm/intraday.py — 축소·청산·추가·pool 내 신규.
 
 장중 액티브(run_intraday.py — 실시간 호가로 장중 진입·청산·트레일링):
   intraday=True 인 페르소나만 장중 루프가 굴림. intraday_cfg = 룰 한도(intraday_rules·intraday_guard 권위).
@@ -165,6 +168,23 @@ PERSONAS = {
         "overrides": {"top_n": 5, "pool": 25, "vol_target": 0.20, "regime_ma": 200, "fractional": True,
                       "value_trap_gate": True},
     },
+    # ── LLM 판단형 (2026-10-29 신설, paper-v3-8) — 다이얼은 oneil 과 맞춤(top_n 5·vol_target 0.20·regime 200·sp500)
+    # 단 pool 30(oneil 25) — 모델이 볼 후보를 조금 넓힘. 장중 루프 없음(일1런 전용). 비용 캡은 live_select_opus.
+    "opus": {
+        "label": "클로드 Opus 판단형",
+        "strategy": "opus",
+        "universe": "sp500",
+        "cash": 100000.0,
+        "overrides": {"top_n": 5, "pool": 30, "lookback": 126, "vol_target": 0.20, "regime_ma": 200,
+                      "fractional": True},
+        "llm": True,                        # manifest 에 llm/ 소스 해시 추가(experiment.llm_identity) — opus 만 리셋
+        # 장중 깨우기(llm/intraday.py, run_opus_intraday.py) — ET 슬롯. `intraday` 키가 아니라 run_intraday 1분봉
+        # 루프·health 의 require_intraday 와 무관(세션당 2호출이라 5분 신선도 감시 대상이 아님).
+        "llm_intraday": ["10:30", "15:30"],
+        # IntradayGuard 한도(장중 슬롯 주문에 적용): 하루 6건·일중손실 5%·단일 40%·재매매 15분.
+        "intraday_cfg": {"max_trades_per_day": 6, "intraday_max_loss": 0.05,
+                         "max_position_weight": 0.40, "min_hold_seconds": 900},
+    },
     "livermore": {
         "label": "리버모어형 트레이더",
         "strategy": "livermore",          # 일1런 엔진 없음 — 장중 전용(run_live 미등록)
@@ -217,6 +237,22 @@ PERSONAS = {
         "intraday_cfg": _CHARTIST_CFG,    # 원본과 같은 객체 — 다이얼 변경 자동 동기(실험 유효성)
     },
 }
+
+
+# v3 paired experiment: both arms are daily-only; historical oneil remains a mixed strategy.
+from copy import deepcopy as _deepcopy
+PERSONAS["oneil_daily"] = _deepcopy(PERSONAS["oneil"])
+for _key in ("intraday", "daily_run", "intraday_cfg", "watchlist"):
+    PERSONAS["oneil_daily"].pop(_key, None)
+PERSONAS["oneil_daily"]["label"] = "오닐 일봉 대조군"
+for _name in ("oneil_daily", "canslim_rdcf"):
+    PERSONAS[_name]["comparison_group"] = "rdcf_daily_v3"
+for _name in ("buffett", "buffett_v2"):
+    PERSONAS[_name]["comparison_group"] = "buffett_selection_v3"
+for _name in ("livermore", "livermore_ctl"):
+    PERSONAS[_name]["comparison_group"] = "livermore_universe_v3"
+for _name in ("chartist", "chartist_ctl"):
+    PERSONAS[_name]["comparison_group"] = "chartist_universe_v3"
 
 
 def get(name: str) -> dict:

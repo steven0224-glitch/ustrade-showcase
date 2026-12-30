@@ -2,8 +2,10 @@
 
 키 로드 순서: 환경변수 FMP_API_KEY → C:\\Users\\...\\.config\\fmp_api.key
 캐시: fmp_cache/ (250req/day 절약 — 같은 요청 재호출 안 함).
-무료 가능: quote, profile, ratios-ttm, key-metrics-ttm, earnings, historical-price-eod.
-유료(402): ratios/key-metrics/income period=quarter (과거 시점 펀더멘털).
+무료 플랜 실측(2026-10-12): profile·earnings 는 전 종목 200. ratios-ttm·key-metrics-ttm·key-metrics·
+cash-flow-statement·income-statement·enterprise-values 는 소수 심볼(AAPL·MSFT·NVDA 등)만 200이고 나머지는
+402 "Premium Query Parameter: ... symbol is not available under your current subscription"(심볼 화이트리스트,
+쿼터 아님 — 재시도·간격 조정 무의미). 그래서 TTM 펀더 스냅샷은 fmp_factors.snapshot 이 yfinance 로 받는다.
 """
 import hashlib
 import json
@@ -47,15 +49,15 @@ class FMP:
     def __init__(self, min_interval: float = 0.5, retry_402: int = 3,
                  cache_ttl_days: float = 7.0, stale_max_days: float = 90.0):
         self.key = load_key()
-        # 무료티어 일일쿼터 한계(실측: 402 가 호출간격 무관 — 4s 75%/8s 62%, 누적콜수에 의존). 빠른배치 +
-        # 재시도(retry_402=3)가 종목당 4배 증폭으로 쿼터를 태움 → 펀더 전멸·screen_degraded.
-        # env 로 호출측 무수정 조정 — paper 페르소나 태스크가 FMP_RETRY_402=0(즉시스킵, 쿼터낭비0)·
+        # 402 는 대부분 무료 플랜 심볼 제한이다(모듈 docstring) — 같은 심볼은 몇 번을 재시도해도 402.
+        # 과거 주석은 이를 '일일쿼터(누적콜수 의존)'로 오진했다(2026-10-12 응답 본문 확인으로 정정).
+        # env 로 호출측 무수정 조정 — paper 페르소나 태스크가 FMP_RETRY_402=0(즉시스킵)·
         # FMP_MIN_INTERVAL=2 설정. 기본값(0.5s·재시도3)은 실거래/백테스트 불변. 7일 캐시라 스킵분은 다음 런이 채워 자가치유.
         self.min_interval = float(os.environ.get("FMP_MIN_INTERVAL") or min_interval)
         try:
             self.retry_402 = max(0, int(os.environ.get("FMP_RETRY_402") or retry_402))   # 음수/비숫자 방어(음수→_fetch 빈 range→None)
         except (TypeError, ValueError):
-            self.retry_402 = retry_402   # 402=쿼터/버스트. paper=0(즉시스킵), 기본3
+            self.retry_402 = retry_402   # 402=플랜 제한(재시도 무의미). paper=0(즉시스킵), 기본3
         # TTL — ratios/key-metrics-ttm 캐시가 한 번 쓰이면 영영 갱신 안 되던 문제(M-B).
         # 펀더는 분기성이라 7일이면 충분히 신선 + 레이트 절약. 만료 시 재호출, 실패하면 stale 폴백.
         # env FMP_CACHE_TTL_DAYS 로 호출측 무수정 조정(paper 페르소나=30일 → 워밍 후 재호출 거의 0). 기본 불변.
@@ -152,7 +154,7 @@ class FMP:
                 if attempt < self.retry_402:
                     time.sleep(1.5 * (attempt + 1))   # 백오프
                     continue
-                raise RateLimited(f"402 (재시도 소진) PREMIUM/쿼터: {endpoint}")
+                raise RateLimited(f"402 (재시도 소진) 플랜 제한(심볼/파라미터): {endpoint}")
             try:
                 r.raise_for_status()
             except requests.HTTPError as he:
@@ -178,14 +180,6 @@ class FMP:
         if isinstance(rows, list) and limit:
             rows = sorted(rows, key=lambda r: r.get("date") or "", reverse=True)[:limit]
         return rows
-
-    def ratios_ttm(self, symbol):
-        d = self.get("ratios-ttm", symbol=symbol)
-        return d[0] if d else {}
-
-    def key_metrics_ttm(self, symbol):
-        d = self.get("key-metrics-ttm", symbol=symbol)
-        return d[0] if d else {}
 
     def profile(self, symbol):
         d = self.get("profile", symbol=symbol)

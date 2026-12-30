@@ -10,13 +10,16 @@ select() 오케스트레이션은 재구현(공유 함수를 고치면 12주 A/B
 
 데이터:
   - 과거성장률: canslim_tag(t) 의 rev_g — canslim 이 이미 부르는 값(추가 FMP 0).
-  - 내재성장 입력(market_cap·FCF): fmp.key_metrics_ttm(t) 1콜/종목(marketCap·freeCashFlowYieldTTM,
-    FCF=fcf_yield×market_cap). 실패/결측 → 그 종목 틸트 0 = canslim 순위 그대로(fail-open).
+  - 내재성장 입력(market_cap·FCF): yfinance — A엔진 Ticker 캐시 공유(fast_info marketCap, 최근 4분기
+    Free Cash Flow 합 = TTM). 실패/결측 → 그 종목 틸트 0 = canslim 순위 그대로(fail-open).
+    2026-10-12 까지는 fmp.key_metrics_ttm 이었으나 FMP 무료 플랜이 후보 대부분에 402(심볼 제한,
+    실측 21/25)를 줘서 틸트가 08-14 이후 한 번도 작동하지 않았다 → paper-v3-4 에서 교체.
 
 틸트 정의(캘리브레이션 knob):
   gap = implied_growth − rev_g. penalty = clip((gap − GAP_FLOOR)/GAP_SCALE, 0, PENALTY_CAP).
   adjusted_score = score − penalty. gap≤GAP_FLOOR(적정/저평가)면 무감점.
 """
+import math
 import pathlib
 import sys
 
@@ -32,11 +35,7 @@ _A_DIR = pathlib.Path(__file__).resolve().parent.parent / "텔레그램_시그�
 if _A_DIR.is_dir() and str(_A_DIR) not in sys.path:
     sys.path.append(str(_A_DIR))
 from engine.funda import canslim_tag, is_analyst_buy, piotroski  # noqa: E402
-
-try:
-    from fmp_client import FMP
-except Exception:                        # FMP 클라이언트 부재 → 밸류 조회 불가 → 전 종목 틸트 0(canslim 로 폴백)
-    FMP = None
+from engine.funda import _ticker  # noqa: E402  (런 내 yf.Ticker 캐시 — canslim_tag·piotroski 와 같은 객체)
 
 _log = get_logger("live_select_canslim_rdcf")
 
@@ -47,15 +46,44 @@ PENALTY_CAP = 1.0     # 최대 감점(펀더점수 1점분 — score 는 0~2라 
 WACC = rdcf.DEFAULT_WACC
 
 
-def _valuation_penalty(market_cap, fcf_yield, rev_g):
+def _mcap_fcf_ttm(t):
+    """(market_cap, FCF TTM|None) — yfinance. FCF TTM = 최근 4분기 Free Cash Flow 합.
+
+    4분기 미만·비유한값이면 FCF None(무감점 폴백). 시총 조회 실패는 예외 → 호출측 폴백.
+    """
+    tk = _ticker(t)
+    mc = float(tk.fast_info["marketCap"])
+    q = tk.quarterly_cashflow
+    if q is None or "Free Cash Flow" not in q.index:
+        return mc, None
+    vals = [float(v) for v in q.loc["Free Cash Flow"].sort_index(ascending=False).iloc[:4]]
+    if len(vals) < 4 or not all(math.isfinite(v) for v in vals):
+        return mc, None
+    return mc, sum(vals)
+
+
+def _is_unvaluable(market_cap, fcf0, rev_g):
+    """입력은 정상인데 implied 가 None(적자 FCF 등) — 조회 실패가 아닌 구조적 평가 불가."""
+    try:
+        vals = (float(market_cap), float(fcf0), float(rev_g))
+    except (TypeError, ValueError):
+        return False
+    if not all(math.isfinite(v) for v in vals):
+        return False
+    return rdcf.implied_growth(vals[0], vals[1], WACC)[0] is None
+
+
+def _valuation_penalty(market_cap, fcf0, rev_g):
     """(penalty 0~CAP, gap|None). 데이터 부적격이면 (0.0, None) = 무감점 폴백."""
-    if market_cap is None or fcf_yield is None or rev_g is None:
+    if market_cap is None or fcf0 is None or rev_g is None:
         return 0.0, None
     try:
         mc = float(market_cap)
-        fcf0 = float(fcf_yield) * mc
+        fcf0 = float(fcf0)
         hist_g = float(rev_g)
     except (TypeError, ValueError):
+        return 0.0, None
+    if not all(math.isfinite(v) for v in (mc, fcf0, hist_g)):
         return 0.0, None
     implied, flag = rdcf.implied_growth(mc, fcf0, WACC)
     if implied is None:                  # 적자 FCF·시총≤0 등 — 이 축으로 평가 불가, 무감점
@@ -92,9 +120,9 @@ def select(prices, lookback=252, top_n=3, pool=12, min_margin=0.0, max_pe=80.0,
     pool_rows = rows[:pool]
 
     # ── 2) 펀더 점수 + rev_g 포획(canslim 은 rev_g 를 버림) ────────────────────────
-    fmp = FMP() if FMP is not None else None
     funda_absent = 0
     val_degraded = 0
+    val_unvaluable = 0                   # 2026-11-16 구조적 평가 불가는 조회 실패와 분리 집계
     for r in pool_rows:
         t = r["ticker"]
         rev_g = None
@@ -111,19 +139,20 @@ def select(prices, lookback=252, top_n=3, pool=12, min_margin=0.0, max_pe=80.0,
         r["f"] = None
         if not canslim:
             funda_absent += 1
-        # 역DCF 밸류 조회(1콜/종목) — 실패/결측은 무감점 폴백(canslim 순위 보존)
-        mc = fyield = None
-        if fmp is not None:
-            try:
-                km = fmp.key_metrics_ttm(t) or {}
-                mc, fyield = km.get("marketCap"), km.get("freeCashFlowYieldTTM")
-            except Exception as e:
-                _log.warning("key_metrics 스킵 %s: %s", t, ff._safe_err(e))
-        pen, gap = _valuation_penalty(mc, fyield, rev_g)
+        # 역DCF 밸류 조회 — 실패/결측은 무감점 폴백(canslim 순위 보존)
+        mc = fcf0 = None
+        try:
+            mc, fcf0 = _mcap_fcf_ttm(t)
+        except Exception as e:
+            _log.warning("시총·FCF 스킵 %s: %s", t, e)
+        pen, gap = _valuation_penalty(mc, fcf0, rev_g)
         r["val_penalty"] = pen
         r["val_gap"] = gap
         if pen == 0.0 and gap is None:
-            val_degraded += 1
+            if _is_unvaluable(mc, fcf0, rev_g):
+                val_unvaluable += 1
+            else:
+                val_degraded += 1
         if value_trap_gate:
             try:
                 r["f"] = piotroski(t)
@@ -174,6 +203,7 @@ def select(prices, lookback=252, top_n=3, pool=12, min_margin=0.0, max_pe=80.0,
         "momentum_only": [r["ticker"] for r in pool_rows[:top_n]],
         "screen_degraded": screen_degraded,
         "val_degraded": val_degraded,      # 밸류 조회 실패 종목수(무감점 폴백된 수) — 관측용
+        "val_unvaluable": val_unvaluable,  # 적자 FCF 등 구조적 평가 불가 종목수 — degraded 판정 제외
         "below_min_score": below_min,
         "excluded_value_trap": value_traps,
     }

@@ -39,6 +39,15 @@ def _entry_deadline(session) -> datetime:
     return datetime(d.year, d.month, d.day, _ENTRY_HOUR, _ENTRY_MIN) + timedelta(minutes=_GRACE_MIN)
 
 
+def _runtime_sessions() -> set:
+    """paper v3 진입은 runs 를 experiments/<version>/logs 에 쓴다(legacy LOG_DIR 아님)."""
+    from heartbeat import _read_jsonl_gens
+    from experiment import runtime_home
+    from paths import BASE
+    return {r["session"] for r in _read_jsonl_gens(runtime_home(BASE) / "logs" / "runs.jsonl")
+            if r.get("session") and not r.get("intraday")}
+
+
 def _check_impl(force: bool = False) -> int:
     from heartbeat import _traded_sessions          # 지연 import — 캘린더/pandas 체인
     from calendar_util import last_completed_session
@@ -49,12 +58,12 @@ def _check_impl(force: bool = False) -> int:
     pending = []
     session = last_completed_session()
     if session is not None:
-        recorded = session.isoformat() in _traded_sessions()
+        recorded = session.isoformat() in _traded_sessions() | _runtime_sessions()
         due = datetime.now() >= _entry_deadline(session)
         already = (not force) and _MARKER.exists() and _MARKER.read_text(encoding="utf-8").strip() == session.isoformat()
         if not recorded and (due or force) and not already:
             msg = (f"paper 미실행 감지 — {session.isoformat()} 세션 기록 없음 "
-                   f"(마감 후 첫 평일 06:10+50분 경과 — UsPaperLive 태스크 정지·절전 의심)")
+                   f"(마감 후 첫 평일 06:10+50분 경과 — ustrade-entry 태스크 정지 의심)")
             pending.append((msg, None if force else _MARKER, session.isoformat()))
 
     # 채널死 표면화 (heartbeat 와 동일 flag, 일 1회 dedup) — 채널이 죽으면 이 경보도 무성이지만

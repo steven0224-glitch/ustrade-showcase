@@ -54,6 +54,7 @@ $personas = @(
   @{ name = "wood";         label = "캐시우드형 파괴성장" },
   @{ name = "oneil";        label = "오닐 CANSLIM 성장" },
   @{ name = "buffett_v2";   label = "버핏 v2(ROIC·섹터중립)" },
+  @{ name = "oneil_daily";  label = "오닐 일봉 대조군" },
   @{ name = "canslim_rdcf"; label = "오닐 CANSLIM + 역DCF 밸류틸트" }
 )
 
@@ -65,7 +66,7 @@ function New-PersonaAction([string]$persona, [string]$homeDir) {
   # buffett_v2 는 v1 과 같은 pool 이라 ratios·key-metrics 는 캐시 재사용, profile(섹터)만 +20콜
   # 콜드(30일 TTL·섹터는 준정적이라 사실상 월 1회). 무료티어 일일한도 대비 무시 가능.
   $envp = "`$env:USTRADE_HOME='$homeDir';`$env:USTRADE_CACHE_HOME='$CacheHome';`$env:FMP_MIN_INTERVAL='2';`$env:FMP_RETRY_402='0';`$env:FMP_CACHE_TTL_DAYS='30';"
-  $inner = "$envp$mute Set-Location '$ProjRoot'; & '$py' run_live.py --persona $persona"
+  $inner = "$envp$mute Set-Location '$ProjRoot'; & '$py' run_live.py --persona $persona; exit `$LASTEXITCODE"
   New-ScheduledTaskAction -Execute "powershell.exe" `
     -Argument "-NonInteractive -WindowStyle Hidden -Command `"$inner`""
 }
@@ -101,7 +102,7 @@ Write-Host "구버전 ustrade-paper / ustrade-paper-big 제거(있으면)" -Fore
 # buffett_v2(+24)·canslim_rdcf(+32) 를 뒤에 둔 이유: 선행 페르소나가 공유캐시(ratios·key-metrics)를
 # 데워두면 뒤 페르소나는 추가 콜만 낸다(v2=profile 섹터, rdcf=key-metrics 의 fcf_yield·marketCap).
 # canslim_rdcf 는 sp500 유니버스라 buffett/oneil(둘 다 sp500)이 데운 캐시와 종목이 겹쳐 콜드콜 최소.
-$offsetMin = @(0, 8, 16, 24, 32)
+$offsetMin = @(0, 8, 16, 24, 32, 40)
 $homes = @()
 for ($i = 0; $i -lt $personas.Count; $i++) {
   $p = $personas[$i]

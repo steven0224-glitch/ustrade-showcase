@@ -28,7 +28,7 @@ SUITES = [f"tests_stage{i}" for i in range(1, 9)] + ["tests_canslim", "tests_tos
                                                      "tests_personas", "tests_intraday",
                                                      "tests_selection_review", "tests_alpha_zoo",
                                                      "tests_slippage", "tests_report_html",
-                                                     "tests_mcp", "tests_dividends"]
+                                                     "tests_mcp", "tests_dividends", "tests_opus"]
 
 
 @pytest.mark.parametrize("mod_name", SUITES)

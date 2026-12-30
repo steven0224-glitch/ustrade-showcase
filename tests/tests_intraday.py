@@ -1073,7 +1073,7 @@ def test_guard_persistence():
                                              "halted": True, "trades": 3}), encoding="utf-8")
     gb = IntradayGuard(dict(cfg), state_file=bad, today="2026-06-26")
     check("손상 레코드 → 반쪽복원 0(신규 seed, halt 래치 미탈락)",
-          gb.halted is False and gb.day_start_equity is None and gb.trades == 0,
+          gb.halted is True and gb.day_start_equity is None and gb.trades == 0,
           (gb.halted, gb.day_start_equity, gb.trades))
     # nan/inf baseline(외부변조) → float() 통과하지만 비유한 거부 → 신규 seed(검증 완성)
     nanf = str(tmp / "intraday_guard_nan.json")
@@ -1081,7 +1081,7 @@ def test_guard_persistence():
                                              "halted": True, "trades": 4}), encoding="utf-8")
     gn = IntradayGuard(dict(cfg), state_file=nanf, today="2026-06-26")
     check("비유한 baseline → 신규 seed(halt 미상속)",
-          gn.halted is False and gn.day_start_equity is None, (gn.halted, gn.day_start_equity))
+          gn.halted is True and gn.day_start_equity is None, (gn.halted, gn.day_start_equity))
     # state_file 없으면 인메모리만(기존 단위테스트 불변)
     g4 = IntradayGuard(dict(cfg))
     g4.seed_day_start(500.0)
@@ -1613,6 +1613,11 @@ def test_ctx_state_reconcile():
     tr2._reconcile_ctx_state("BBB")
     check("flat → 상태·지문 비움", tr2.ctx["BBB"]["state"] == {} and "BBB" not in tr2._known_avg,
           (tr2.ctx["BBB"]["state"], tr2._known_avg.get("BBB")))
+    # flat 에서 chartist `armed`(돌파→되돌림 대기)만은 살린다 — 매 바 reconcile 이 지우면 진입 영구 0
+    tr2.ctx["BBB"]["state"].update({"armed": {"level": 100.0, "age": 1}, "hw": 130.0})
+    tr2._reconcile_ctx_state("BBB")
+    check("flat → armed 보존·나머지 비움", tr2.ctx["BBB"]["state"] == {"armed": {"level": 100.0, "age": 1}},
+          tr2.ctx["BBB"]["state"])
 
 
 def test_thrust_gapfill_immune():
@@ -2092,7 +2097,7 @@ def test_protective_levels():
     bars = _mkbars([100.0] * 20)
     lv = protective_levels("wood", {}, {"stop_pct": 0.05, "ma_bars": 20}, 100.0, bars=bars)
     check("wood MA 임계", lv == {"stop": 95.0}, str(lv))
-    check("wood 바 부족 → 생략", protective_levels("wood", {}, {}, 100.0, bars=[]) == {})
+    check("wood 바 부족에도 평단 보호선", protective_levels("wood", {}, {}, 100.0, bars=[]) == {"stop": 95.0})
     check("무평단 가드", protective_levels("livermore", {}, {}, 0.0) == {})
 
 
@@ -2245,7 +2250,7 @@ def test_offwatchlist_state_restore():
     check("미보유 잔재는 여전히 폐기", "QQQ" not in tr.ctx)
     tr._save_rule_state()
     check("저장 라운드트립(소실 없음)",
-          json.loads(rs.read_text(encoding="utf-8")) == {"ZZZ": {"hw": 150.0}})
+          json.loads(rs.read_text(encoding="utf-8"))["ZZZ"]["hw"] == 150.0)
     check("보유 종목의 트레일 폭 유지(150×0.92)",
           abs(tr.ctx["ZZZ"]["state"]["hw"] * 0.92 - 138.0) < 1e-9)
 

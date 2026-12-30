@@ -69,7 +69,7 @@ try {
 } catch { Write-Host "personas 산출 실패 — --only 폴백($dailyOnly / $openOnly): $_" -ForegroundColor Yellow }
 
 # (1) 일1런 공유책(oneil·wood) — 일1런 후 기동(트리거=ustrade-entry 복제 + 지연). 개장 늦어도 무해(ORB 불사용).
-$innerDaily = "Set-Location '$ProjRoot'; & '$py' run_intraday.py --only $dailyOnly"
+$innerDaily = "Set-Location '$ProjRoot'; & '$py' run_intraday.py --only $dailyOnly; exit `$LASTEXITCODE"
 $actDaily = New-ScheduledTaskAction -Execute "powershell.exe" `
         -Argument "-NonInteractive -WindowStyle Hidden -Command `"$innerDaily`""
 Register-ScheduledTask -TaskName "ustrade-intraday" -Action $actDaily -Trigger $trigger `
@@ -79,7 +79,7 @@ Write-Host "등록: ustrade-intraday ($dailyOnly, 일1런 후 기동)" -Foregrou
 # (2) 장중전용(livermore·chartist·대조군) — 일1런 조율 불요. *개장부터* 기동해야 ORB 앵커가 실개장레인지 잡음.
 #     VM=UTC → 13:30 UTC=09:30 EDT. 겨울(EST)엔 08:30 ET로 떠도 run_intraday._wait_until_open 이 개장까지 대기.
 $openTrigger = New-ScheduledTaskTrigger -Daily -At "13:30"
-$innerOpen = "Set-Location '$ProjRoot'; & '$py' run_intraday.py --only $openOnly"
+$innerOpen = "Set-Location '$ProjRoot'; & '$py' run_intraday.py --only $openOnly; exit `$LASTEXITCODE"
 $actOpen = New-ScheduledTaskAction -Execute "powershell.exe" `
         -Argument "-NonInteractive -WindowStyle Hidden -Command `"$innerOpen`""
 Register-ScheduledTask -TaskName "ustrade-intraday-open" -Action $actOpen -Trigger $openTrigger `

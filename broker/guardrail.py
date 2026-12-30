@@ -197,15 +197,17 @@ class RunLock:
 
 
 class KillSwitch:
-    def __init__(self, config: Optional[GuardConfig] = None, today: str = "", namespace: str = ""):
+    def __init__(self, config: Optional[GuardConfig] = None, today: str = "", namespace: str = "", state_dir=None):
         self.cfg = config or GuardConfig()
         self.today = today   # 'YYYY-MM-DD' (호출측서 주입 — 결정론)
         self.run_equity = None   # 이번 실행 자산 스냅샷 (roll_day 가 설정 — 명목캡 비례화용, 비영속)
-        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        root = Path(state_dir) if state_dir is not None else STATE_DIR
+        root.mkdir(parents=True, exist_ok=True)
+        self._manual_halt = root / "HALT" if state_dir is not None else KILL_FILE
         # 브로커별 상태 분리(namespace) — paper($100k)·toss($100) 가 같은 baseline·hwm 파일을
         # 공유해 스케일 혼입으로 false-halt(−99.97% 오트립) 나던 것 차단. 미지정 시 기존 단일 파일.
         self._namespace = namespace
-        self._state_file = STATE_FILE if not namespace else STATE_DIR / f"killswitch.{namespace}.json"
+        self._state_file = (root / "killswitch.json" if state_dir is not None else STATE_FILE) if not namespace else root / f"killswitch.{namespace}.json"
         self.state = self._load()
 
     @staticmethod
@@ -290,7 +292,7 @@ class KillSwitch:
 
     # --- 정지 상태 ---
     def is_halted(self):
-        if KILL_FILE.exists():
+        if self._manual_halt.exists() or KILL_FILE.exists():
             return True, "수동 HALT 파일 존재 (state/HALT)"
         return bool(self.state.get("halted")), self.state.get("reason", "")
 
@@ -301,7 +303,7 @@ class KillSwitch:
         손실한도의 본래 목적. 수동 HALT 파일·데이터무결성(bad_*)·에러누적·바운드 정지는 구조적
         이상/사람 개입 신호이므로 청산도 fail-closed 차단(True). 롱온리라 SELL=위험축소 항상 성립.
         """
-        if KILL_FILE.exists():
+        if self._manual_halt.exists() or KILL_FILE.exists():
             return True, "수동 HALT 파일 존재 (state/HALT)"
         if self.state.get("halted") and self.state.get("halt_kind") not in self._EXIT_OK_HALTS:
             return True, self.state.get("reason", "")
@@ -360,10 +362,11 @@ class KillSwitch:
         return bool(hwm and hwm > 0 and equity / hwm - 1.0 < -self.cfg.max_total_drawdown)
 
     def roll_day(self, equity: float):
-        """날짜 바뀌면 당일 baseline(직전일 마지막 자산) 기록 + 일일손실 정지 자동해제.
+        """날짜 바뀌면 당일 baseline(직전일 종가 자산) 기록 + 일일손실 정지 자동해제.
 
-        baseline = 직전 실행 자산 → 일일손실이 'first-touch 시점'이 아니라 day-over-day
-        기준으로 측정됨 (M4). 첫 실행이라 직전값 없으면 현재 자산.
+        baseline = last_equity. 마감 후 valuation 이 mark_close 로 종가 자산을 덮어쓰면 직전일 종가,
+        그 경로가 없는 브로커(toss 등)는 직전 실행 자산 → 일일손실이 'first-touch 시점'이 아니라
+        day-over-day 기준으로 측정됨 (M4). 첫 실행이라 직전값 없으면 현재 자산.
         ※에러 윈도우(recent)는 날짜와 무관하게 '최근 N회 실행' 기준으로 유지 — 매일 1회씩
           실패하는 feed 도 누적돼 트립되도록 (일일 리셋하면 cron 모드서 영원히 안 트립).
         """
@@ -400,6 +403,17 @@ class KillSwitch:
             if self.state.get("halt_kind") == "daily_loss":
                 self.state.update(halted=False, reason="", halt_kind="")
         self.state["last_equity"] = equity   # 매 실행 최신 자산 → 다음날 baseline 원천
+        self._save()
+
+    def mark_close(self, equity: float):
+        """마감 후 종가 자산을 다음날 baseline 원천(last_equity)으로 기록 — day·정지 상태는 건드리지 않음.
+
+        비정상 자산은 무시(관측 경로가 트립을 일으키지 않게) → 기존 last_equity(직전 실행 자산) 유지.
+        """
+        # 2026-11-16 진입창 실행 자산이 baseline 이 돼 종가 대비 +0.5% 인 날 -5% 허위 트립 나던 것 차단
+        if equity is None or not math.isfinite(equity) or equity <= 0:
+            return
+        self.state["last_equity"] = float(equity)
         self._save()
 
     def resume_if_new_day(self):

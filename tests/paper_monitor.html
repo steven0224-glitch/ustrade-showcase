@@ -1,0 +1,46 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Persona monitor browser check</title>
+<!-- Serve repo: python -m http.server 8975; open /tests/paper_monitor.html -->
+<link rel="stylesheet" href="../dashboard/paper-integrity.css">
+<pre id="result">RUNNING</pre>
+<main data-page="persona"></main>
+<script>
+let failRequest = false;
+window.DASH_DATA = {paper:{personas:[
+  {name:'alpha',label:'Alpha <img src=x onerror=alert(1)>',experiment_id:'v3',health:{status:'ok'},stats:{}},
+  {name:'beta',experiment_id:'v3',health:{status:'ok'},stats:{mdd:-1}},
+  {name:'old',experiment_id:'legacy',stats:{}},
+  {name:'waiting',experiment_id:'v3',stats:{}}
+],health:{as_of:'2026-09-09T06:00:00Z',personas:[{name:'alpha',status:'attention',reason:'stale_intraday_run'}]}}};
+window.fetch = async () => {if(failRequest) throw Error('offline');return {ok:true,json:async()=>window.DASH_DATA};};
+</script>
+<script src="../dashboard/paper-integrity.js"></script>
+<script>
+(async () => {
+  const check=(condition,message)=>{if(!condition)throw Error(message);};
+  const panel=document.querySelector('#paper-integrity');
+  const rows=()=>[...panel.querySelectorAll('.pi-persona:not([hidden])')];
+  const select=state=>panel.querySelector('.pi-segments [data-filter="'+state+'"]').click();
+  const search=value=>{const input=panel.querySelector('input');input.value=value;input.dispatchEvent(new Event('input',{bubbles:true}));};
+  const refresh=async()=>{panel.querySelector('.pi-refresh').click();await new Promise(resolve=>setTimeout(resolve,0));};
+  try {
+    await new Promise(resolve=>setTimeout(resolve,0));
+    check(rows().length===4,'all personas visible');
+    check(!panel.querySelector('img'),'untrusted labels escaped');
+    select('attention');check(rows().length===1 && rows()[0].dataset.name==='alpha','health aggregate overrides old persona health');
+    check(rows()[0].querySelector('.pi-mdd b').textContent==='—','missing MDD is not zero');
+    select('legacy');check(rows().length===1 && rows()[0].dataset.name==='old','legacy separated');
+    select('unknown');check(rows().length===1 && rows()[0].dataset.name==='waiting','missing health is not healthy');
+    select('all');search('BETA');check(rows().length===1 && rows()[0].dataset.name==='beta','case insensitive search');
+    rows()[0].querySelector('summary').click();
+    window.DASH_DATA.paper.health.as_of='2026-09-09T06:01:00Z';
+    await refresh();check(rows().length===1 && rows()[0].open,'refresh retains search and open disclosure');
+    failRequest=true;await refresh();check(rows().length===1 && !panel.querySelector('.pi-connection').hidden,'failed refresh retains last data and reports failure');
+    search('no-match');check(rows().length===0 && !panel.querySelector('.pi-empty').hidden,'empty search feedback');
+    search('');select('all');
+    document.querySelector('#result').textContent='PASS: status, search, disclosure, refresh, missing values, escaping';
+  } catch(error) {document.querySelector('#result').textContent='FAIL: '+error.message;throw error;}
+})();
+</script>

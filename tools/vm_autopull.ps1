@@ -68,11 +68,15 @@ try {
   if ($fc -ne 0) { Log "fetch FAILED (exit=$fc) as $who - check git auth (SSH key / credential)"; exit 0 }
 
   $remote = (& git -C $root rev-parse origin/main 2>$null).Trim()
-  if ($before -eq $remote) { exit 0 }   # already current - nothing to do
+  $paperSetupMarker = Join-Path $root 'state\paper_service_setup.version'
+  $paperSetupNeeded = -not (Test-Path $paperSetupMarker)
+  if (-not $paperSetupNeeded) { $paperSetupNeeded = (Get-Content $paperSetupMarker -Raw).Trim() -ne 'paper-v3-1' }
+  if (-not (Get-ScheduledTask -TaskName 'ustrade-paper-service-v3' -ErrorAction SilentlyContinue)) { $paperSetupNeeded = $true }
+  if ($before -eq $remote -and -not $paperSetupNeeded) { exit 0 }   # already current - nothing to do
 
   # hold off if a trading bot is mid-run (avoid pulling a half-changed tree under it)
   $busy = Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue |
-          Where-Object { $_.CommandLine -match 'run_live|run_exit|review\.py|heartbeat|panic_exit' }
+          Where-Object { $_.CommandLine -match 'run_live|run_exit|run_intraday|paper_service|review\.py|heartbeat|panic_exit' }
   if ($busy) { Log "bot running - defer pull to next round"; exit 0 }
 
   # --- 커밋 무결성 게이트 (Critical) -----------------------------------------
@@ -131,6 +135,15 @@ try {
   if ($reqChanged) {
     Log "requirements changed -> pip install"
     & python -m pip install -r (Join-Path $root 'requirements_vm.txt') *>> $log
+  }
+
+  # Register the authorized paper-only fleet after the signed-commit and test gates.
+  if ($paperSetupNeeded) {
+    & (Join-Path $root 'tools\setup_paper_service.ps1') -ProjRoot $root *>> $log
+    New-Item -ItemType Directory -Force (Split-Path $paperSetupMarker -Parent) | Out-Null
+    Set-Content -LiteralPath $paperSetupMarker -Value 'paper-v3-1' -Encoding UTF8
+    Start-ScheduledTask -TaskName 'ustrade-paper-service-v3'
+    Log "paper service registered paper-v3-1"
   }
 
   # restart the dashboard so server.py reloads new code (free the port if it lingers)

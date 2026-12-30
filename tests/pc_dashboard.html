@@ -1,0 +1,50 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PC dashboard regression</title>
+<style>body{margin:0}#result{padding:12px;margin:0;background:#fff3df;white-space:pre-wrap}iframe{display:block;border:0;width:100%;height:100vh}</style>
+<pre id="result">RUNNING — synthetic fixture, not live performance</pre><iframe title="PC dashboard fixture"></iframe>
+<script>
+(async()=>{
+ const source=await (await fetch('../dashboard/pc.html')).text();
+ const setup=`
+ const names=['buffett','buffett_v2','wood','oneil','canslim_rdcf','livermore','chartist','livermore_swing','livermore_ctl','chartist_ctl','oneil_daily'];
+ const dates=Array.from({length:40},(_,i)=>new Date(Date.UTC(2026,8,1+i)).toISOString().slice(0,10));
+ FALLBACK.meta.source='broker:paper';FALLBACK.meta.source_label='검수용 가상 데이터 · 실거래 성과 아님';
+ FALLBACK.paper={personas:names.slice(0,10).map((name,i)=>({name,label:name,strategy:'검수용 전략',ret:i-5,curve:[100,101,99,102],summary:{total:100000},holdings:[],trades:[]})),
+ roster:names.map(name=>({name,label:name,reason:'평가 대기 <img src=x>',initial_balance:{cash:100000}})),
+ stats:names.slice(0,10).map(name=>({name,n_trades:0,profit_factor:null})),
+ health:{personas:names.map(name=>({name,status:'attention',reason:'missing_valuation'}))},
+ curves:names.slice(0,10).map((name,i)=>({name,dates,ret:dates.map((_,j)=>Math.sin(j/5+i)*(i+1)+j/8)}))};
+ FALLBACK.paper.curves.push({name:'hidden_bt',backtest:true,dates,ret:dates.map(()=>99)});
+ FALLBACK.paper.personas[0].halted=true;
+ FALLBACK.paper.health.personas[0].status='ok';
+ FALLBACK.paper.health.personas[1]={name:'buffett_v2',status:'ok',reconcile_ok:false};
+ window.DASH_DATA=FALLBACK;
+ window.fetch=async()=>({ok:true,json:async()=>FALLBACK});
+ `;
+ const frame=document.querySelector('iframe');
+ frame.srcdoc=source.replace('<head>','<head><base href="'+new URL('../dashboard/',location.href)+'">').replace('<script src="data.js"><'+'/script>','').replace('go(location.hash.slice(1) || "overview")','go("persona")').replace('  let D = window.DASH_DATA || FALLBACK;',setup+'\n  let D = window.DASH_DATA || FALLBACK;');
+ frame.onload=()=>{
+  const d=frame.contentDocument,w=frame.contentWindow;
+  const check=(ok,msg)=>{if(!ok)throw Error(msg);};
+  try{
+   check([...d.querySelectorAll('#persona-tbody tr')].slice(0,2).every(r=>r.cells[9].textContent.includes('확인 필요')&&!r.cells[9].textContent.includes('정상 관측')),'halt/reconcile conflict');
+   check(d.querySelectorAll('#persona-tbody tr').length===11,'roster missing from comparison');
+   const pending=d.querySelector('[data-persona=oneil_daily]');
+   check(pending.cells[2].textContent==='—','pending return invented');
+   check(d.querySelector('#persona-tbody tr').cells[7].textContent==='0','observed zero trades hidden');
+   check(d.querySelectorAll('#persona-overlay .pcurve').length===10,'backtest mixed with observations');
+   check(!d.querySelector('#persona-overlay [data-persona=hidden_bt]'),'backtest visible');
+   pending.click();check(d.querySelector('#persona-detail').textContent.includes('초기 현금 $100,000'),'pending detail missing');
+   check(!d.querySelector('#persona-detail img'),'untrusted reason not escaped');
+   d.querySelector('#persona-tbody [data-persona=buffett]').click();
+   check(d.querySelector('#persona-detail').textContent.includes('최근 체결'),'valued detail missing');
+   d.querySelector('[data-action=pcRangeSet][data-arg="1W"]').click();
+   check(d.querySelectorAll('#persona-overlay .pcurve').length===10,'range selection lost curves');
+   check(d.querySelector('#pg-persona').lastElementChild.id==='paper-integrity','monitor breaks reading order');
+   check(d.documentElement.scrollWidth<=w.innerWidth,'page horizontal overflow');
+   w.scrollTo(0,0);
+   document.querySelector('#result').textContent='PASS: roster, missing values, observed zero, backtest exclusion, details, escaping, range, reading order, viewport '+w.innerWidth+'px — SYNTHETIC DATA';
+  }catch(e){document.querySelector('#result').textContent='FAIL: '+e.message;throw e;}
+ };
+})();
+</script>
