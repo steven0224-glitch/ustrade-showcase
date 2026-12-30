@@ -1,7 +1,7 @@
 # Team A (실거래안전-적대) — counts {'critical': 6, 'major': 7, 'minor': 5}
 
 ### [Critical] broker/guardrail.py:21,236-254,292-309 (KillSwitch STATE_FILE/roll_day/check_total_drawdown) + reset:220-233 + run_live.py:32-38,123 (make_broker)
-**단일 killswitch.json 에 paper $100k 와 toss $21k/$100 baseline·HWM 혼입 → KMI 첫 실거래 false-halt + 수동 JSON 편집 강요 deadlock**
+**단일 killswitch.json 에 paper $100k 와 toss <account>/$100 baseline·HWM 혼입 → KMI 첫 실거래 false-halt + 수동 JSON 편집 강요 deadlock**
 
 STATE_FILE = STATE_DIR/'killswitch.json' 는 브로커 무관 단 하나(guardrail.py:21, broker 키 부재). roll_day(253)는 매 실행 last_equity 영속, check_total_drawdown(299-300)은 hwm=max 영속. make_broker 에서 paper 는 PAPER_CASH $100,000(run_live.py:37), toss 는 sleeve cash_cap $100(run_live.py:35,123) — 둘 다 같은 STATE_DIR 의 같은 파일에 쓴다. 시나리오: 개발 중 paper 실행 → last_equity=hwm=100000 영속. 오늘 밤 toss 첫 실행(equity≈$100): 새 날이면 roll_day 가 day_start_equity=prior last_equity=100000(247-249). check_daily_loss: dd=100/100000−1=−99.9%<−5% → trip. check_total_drawdown: hwm=max(100000,100)=100000, dd=−99.9%<−20% → trip(kind=total_drawdown). 즉 KMI 첫 실거래가 baseline 오염으로 즉시 false-halt. 더 나아가 이 trip 은 kind='total_drawdown'(307)이라 새 날 자동해제(daily_loss 한정, 251·263-265) 대상이 아니고, reset()은 total_drawdown 일 때 hwm=None 재seed 하나(224) 오염 baseline(day_start_equity)은 그대로라 reset 후에도 daily_loss 로 재트립 → 운영자가 killswitch.json 을 손으로 편집하지 않으면 toss 거래를 시작할 수 없는 deadlock. (2개 worker finding 의 cause→consequence 병합)
 

@@ -1,6 +1,6 @@
 # FINAL_SYNTHESIS — 전체 코드 실거래 안전·정합성 점검 (보호종목 불가침 + cash_cap 정확성 최우선)
 
-- **대상**: 미국주식 자동매매(B) — 토스 단일계좌 자동매매, 기존 11종목과 계좌 공유, ManagedBroker 슬리브, KMI 1주 첫 실거래 직전
+- **대상**: 미국주식 자동매매(B) — 토스 단일계좌 자동매매, 기존 보유종목과 계좌 공유, ManagedBroker 슬리브, KMI 1주 첫 실거래 직전
 - **일시**: 2026-06-22 12:24 KST
 - **팀**: A=실거래안전-적대 (자금사고/보호위반 헌팅 (adversarial)) / B=정합성-호의 (상태기계/계약 정합성 증명 (charitable))
 - **모드**: interleave · 에이전트 25개
@@ -19,7 +19,7 @@
 | NOTE (검증불가 관찰/안전확인) | 2 |
 | 기각(phantom) | 0 |
 
-> 두 팀("실거래안전-적대" / "정합성-호의") 교차검증 결과 CONFIRMED 29건(Critical 6 / Major 12 / Minor 11)이 확정됐고, 29건 모두 양 팀이 독립적으로 동일하게 짚어낸 교차확인 항목으로 LOWCONF·기각(phantom)은 0건입니다. 가장 무거운 축은 Critical 6건으로, 단일 killswitch.json 에 paper $100k 와 toss $21k baseline·HWM 이 혼입돼 KMI 첫 실거래에서 false-halt 가 나고 수동 JSON 편집으로만 풀리는 deadlock(broker/guardrail.py + run_live.py make_broker), 토스 lastPrice 결측 시 get_quote 가 0.0 을 반환해 관리종목을 시장가로 거짓 청산하는 결함(run_exit.py·toss.py·live_exit.py), 그리고 미체결 DAY주문 미취소로 인한 더블바이·주문응답 유실 시 SELL 유령포지션·아웃바운드 심볼 역정규화 누락·매호출 새 멱등키 같은 주문 무결성 문제가 오늘 밤 KMI 1주 검증에 직접 위협이 됩니다. 다만 DISPUTED 3건이 남아 있으니 그대로 확정하지 말고 합의 판정 후 반영해야 합니다.
+> 두 팀("실거래안전-적대" / "정합성-호의") 교차검증 결과 CONFIRMED 29건(Critical 6 / Major 12 / Minor 11)이 확정됐고, 29건 모두 양 팀이 독립적으로 동일하게 짚어낸 교차확인 항목으로 LOWCONF·기각(phantom)은 0건입니다. 가장 무거운 축은 Critical 6건으로, 단일 killswitch.json 에 paper $100k 와 toss <account> baseline·HWM 이 혼입돼 KMI 첫 실거래에서 false-halt 가 나고 수동 JSON 편집으로만 풀리는 deadlock(broker/guardrail.py + run_live.py make_broker), 토스 lastPrice 결측 시 get_quote 가 0.0 을 반환해 관리종목을 시장가로 거짓 청산하는 결함(run_exit.py·toss.py·live_exit.py), 그리고 미체결 DAY주문 미취소로 인한 더블바이·주문응답 유실 시 SELL 유령포지션·아웃바운드 심볼 역정규화 누락·매호출 새 멱등키 같은 주문 무결성 문제가 오늘 밤 KMI 1주 검증에 직접 위협이 됩니다. 다만 DISPUTED 3건이 남아 있으니 그대로 확정하지 말고 합의 판정 후 반영해야 합니다.
 
 > 보존 불변식 OK (항목 증발/발명 없음).
 
@@ -27,7 +27,7 @@
 
 | severity | 위치 | 요지 | 신뢰도 |
 |---|---|---|---|
-| Critical | broker/guardrail.py:21,236-254,292-309 (KillSwitch STATE_FILE/roll_day/check_total_drawdown) + reset:220-233 + run_live.py:32-38,123 (make_broker) | 단일 killswitch.json 에 paper $100k 와 toss $21k/$100 baseline·HWM 혼입 → KMI 첫 실거래 false-halt + 수동 JSON 편집 강요 deadlock | cross-confirm |
+| Critical | broker/guardrail.py:21,236-254,292-309 (KillSwitch STATE_FILE/roll_day/check_total_drawdown) + reset:220-233 + run_live.py:32-38,123 (make_broker) | 단일 killswitch.json 에 paper $100k 와 toss <account>/$100 baseline·HWM 혼입 → KMI 첫 실거래 false-halt + 수동 JSON 편집 강요 deadlock | cross-confirm |
 | Critical | run_exit.py:93-96 + broker/toss.py:208-215 get_quote + live_exit.py:52,60-65 check_exits + broker/guardrail.py:388-392 | 토스 lastPrice 결측 시 get_quote 가 0.0 반환 → 관리종목 거짓 청산(시장가 강제 매도) | cross-confirm |
 | Critical | live_engine.py:_await_fills(63-85)·_run_once_locked(229-245) + broker/managed.py:reconcile_basis(234-257) + broker/toss.py:243-265(SUBMITTED·DAY tif:251); grep: live 경로 cancel_order 0건 | 미체결 잔존 DAY주문 미취소 → 다음 런 재플랜으로 더블바이(KMI 1주 검증서도 발생 가능) | partial |
 | Critical | broker/toss.py:place_order(258-263)·_request(116-151) 5xx/타임아웃 raise 경로 + live_engine.run_once(200-216)·_reconcile(88-108); SELL pending 미보호 | 주문 응답 유실(타임아웃/5xx) 시 체결된 주문을 미체결로 오인 → order_id 소실·유령포지션, 특히 SELL 청산 | partial |
@@ -71,7 +71,7 @@
 
 | severity | 위치 | 요지 | 권고 |
 |---|---|---|---|
-| Critical | broker/guardrail.py:21,236-254,292-309 (KillSwitch STATE_FILE/roll_day/check_total_drawdown) + reset:220-233 + run_live.py:32-38,123 (make_broker) | 단일 killswitch.json 에 paper $100k 와 toss $21k/$100 baseline·HWM 혼입 → KMI 첫 실거래 false-halt + 수동 JSON 편집 강요 deadlock | killswitch state 를 브로커별 네임스페이스(killswitch_{broker}.json)로 분리하거나 paper/toss 가 USTRADE_HOME(STATE_DIR)을 공유하지 않게 하라. roll_day/check_total_drawdown 가 '직전 equity 대비 비현실적 스케일 점프(예 >5배)' 면 baseline·hwm 을 현재 equity 로 재seed+경고. go-live 전 toss_setup 또는 run_live(toss) 진입부에 killswitch.json 삭제/초기화 절차 명시. reset 시 total_drawdown 이면 hwm 뿐 아니라 day_start_equity 도 None 재seed. |
+| Critical | broker/guardrail.py:21,236-254,292-309 (KillSwitch STATE_FILE/roll_day/check_total_drawdown) + reset:220-233 + run_live.py:32-38,123 (make_broker) | 단일 killswitch.json 에 paper $100k 와 toss <account>/$100 baseline·HWM 혼입 → KMI 첫 실거래 false-halt + 수동 JSON 편집 강요 deadlock | killswitch state 를 브로커별 네임스페이스(killswitch_{broker}.json)로 분리하거나 paper/toss 가 USTRADE_HOME(STATE_DIR)을 공유하지 않게 하라. roll_day/check_total_drawdown 가 '직전 equity 대비 비현실적 스케일 점프(예 >5배)' 면 baseline·hwm 을 현재 equity 로 재seed+경고. go-live 전 toss_setup 또는 run_live(toss) 진입부에 killswitch.json 삭제/초기화 절차 명시. reset 시 total_drawdown 이면 hwm 뿐 아니라 day_start_equity 도 None 재seed. |
 | Critical | run_exit.py:93-96 + broker/toss.py:208-215 get_quote + live_exit.py:52,60-65 check_exits + broker/guardrail.py:388-392 | 토스 lastPrice 결측 시 get_quote 가 0.0 반환 → 관리종목 거짓 청산(시장가 강제 매도) | get_quote 가 last<=0(lastPrice 부재) 시 0.0 반환하지 말고 예외를 던지거나, live_exit.check_exits 가드를 `if price is None or not (price>0) or s is None ...` 로 강화해 price=0.0 을 data_ok=False 로 자동청산에서 제외하라(최소수정). |
 | Critical | live_engine.py:_await_fills(63-85)·_run_once_locked(229-245) + broker/managed.py:reconcile_basis(234-257) + broker/toss.py:243-265(SUBMITTED·DAY tif:251); grep: live 경로 cancel_order 0건 | 미체결 잔존 DAY주문 미취소 → 다음 런 재플랜으로 더블바이(KMI 1주 검증서도 발생 가능) | 재플랜 前 직전 미체결 주문을 cancel_order 로 정리하거나, 제출 order_id/clientOrderId 를 상태파일 breadcrumb 로 남겨 다음 런이 get_order 로 오픈주문을 조회·합산(cur_qty+오픈수량)해 diff 계산. 또는 mark_traded 를 '주문 제출 직후'로 옮기고 partial 도 당일 재거래 차단(force 로만 우회). |
 | Critical | broker/toss.py:place_order(258-263)·_request(116-151) 5xx/타임아웃 raise 경로 + live_engine.run_once(200-216)·_reconcile(88-108); SELL pending 미보호 | 주문 응답 유실(타임아웃/5xx) 시 체결된 주문을 미체결로 오인 → order_id 소실·유령포지션, 특히 SELL 청산 | place_order 전송오류(5xx/네트워크) 시 clientOrderId 를 슬리브/저널에 영속하고 다음 런 시작 시 GET /orders?clientOrderId= 로 접수/체결 여부 조회·복구하는 reconcile-by-clientOrderId 경로 추가. SELL 도 pending 의도로그를 두어 미확인 매도를 다음 런이 검증. |

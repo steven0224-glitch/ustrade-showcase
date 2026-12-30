@@ -53,7 +53,7 @@ GitHub OSS(freqtrade/jesse/nautilus_trader/lumibot/QuantConnect Lean/hummingbot)
 ## ✅ 이미 잘 갖춤 (안심, covered/NA 20건)
 1. 기동/매 실행 시 3계층 리컨실리에이션 — reconcile_basis(브로커=진실원천, min(실보유,basis+pending), ghost position 차단) + _reconcile 드리프트 알림 + pending write-ahead intent log
 2. 자동 드로다운 서킷브레이커 — 일손실 5%·누적DD 20%(영속 HWM)·HALT 파일·에러윈도우(3/6), GuardedBroker 주문경계서 우회불가 강제
-3. 잔고/익스포저 캡 — cash_cap 물리적 상한 + 슬리브 protected/managed 분리로 레버리지ETF 11종목 불가침 구조보장
+3. 잔고/익스포저 캡 — cash_cap 물리적 상한 + 슬리브 protected/managed 분리로 기존 보유종목 불가침 구조보장
 4. 포지션 사이징 — 종목 40%·gross 105%·fat-finger 명목캡(buffer 1.5)·NaN fail-closed, 주문별 강제
 5. 결정론 멱등키 — sha1(day|symbol|side|qty) + RunLock O_EXCL + 당일1회 mark_traded → 더블트레이드 3중 차단
 6. 주문 상태머신 + 전량순회 — _STATUS_MAP 종단매핑, _await_fills break 없이 전 미체결 순회(버스트 동시체결 버그 구조차단), PARTIAL basis 흡수
