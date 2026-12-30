@@ -17,7 +17,7 @@ dependencies = [
     "pandas-market-calendars==5.4.0",
     "requests==2.34.2",
     "schedule==1.2.2",
-    "certifi==2026.5.20",
+    "certifi==2026.11.20",
 ]
 
 # ⚠️ 배포 전 라이선스 확인 필요: vectorbt(Apache+Commons Clause — 상용판매 제한),
